@@ -1,0 +1,28 @@
+ManifestFileVersion: 0
+UnityVersion: 6000.2.9f1
+CRC: 895271387
+Hashes:
+  AssetFileHash:
+    serializedVersion: 2
+    Hash: e76db864666ecc64674888f1482e05c6
+  TypeTreeHash:
+    serializedVersion: 2
+    Hash: ece97a87265ee4521eb579cf16729352
+  IncrementalBuildHash:
+    serializedVersion: 2
+    Hash: b12f3ac20be4551ea870df44d9abef12
+HashAppended: 0
+ClassTypes:
+- Class: 21
+  Script: {instanceID: 0}
+- Class: 28
+  Script: {instanceID: 0}
+- Class: 48
+  Script: {instanceID: 0}
+- Class: 128
+  Script: {instanceID: 0}
+SerializeReferenceClassIdentifiers: []
+Assets:
+- Assets/GVRMetrics/Font/UtopiumOldRemake.ttf
+- Assets/GVRMetrics/Shaders/GVRMetricsOverlay.shader
+Dependencies: []
