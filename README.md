@@ -10,12 +10,10 @@ The plugin also includes an in-game settings menu, metric toggles, presets, and 
 - Source builds cleanly for `netstandard2.1` against the installed Gorilla Tag assemblies.
 - Target game build: Unity `6000.2.9f1`, BepInEx `5.4.23.5` (Mono, 64-bit).
 - Built bundle: `tools/FontBundle/Build/gvr_assets` (font + shader with stereo-instancing variants).
-- Packaged at: `dist/GVRMetrics-v1.0.zip`.
-- Previous releases: `dist/GVRMetrics-BETA-1.3.1.zip`, `dist/GVRMetrics-BETA-1.3.0.zip`, and `dist/GVRMetrics-BETA-1.2.1.zip`.
 - Installed on this machine at:
   - `BepInEx/plugins/GVRMetrics/GVRMetrics.dll`
   - `BepInEx/plugins/GVRMetrics/gvr_assets`
-- `v1.0` is the first stable release. It includes the `BETA 1.3.1` feature set: wrist-hand selection, configurable max metrics per column, a 0.10-4.00 distance/text-scale range, tag-timer support across all tag-based modes (Infection, Hunt, Ambush, Freeze Tag, Ghost, Prop Hunt, and competitive variants), automatic settings saving, and a cleaner preset list (`FULL` replaces `DEFAULT`/`NORMAL`; `DEV` is removed). It adds current CPU/GPU clocks in GHz (`CCS`/`GCS`), owned/equipped cosmetic counts (`COS`/`EC`), and the local player's color code (`RGB`). New installs start with the `MINIMAL` metric set. The PC path is validated locally; headset validation is still required.
+- `v1.0` is the first stable release. It includes the following feature set: wrist-hand selection, configurable max metrics per column, a 0.10-4.00 distance/text-scale range, tag-timer support across all tag-based modes (Infection, Hunt, Ambush, Freeze Tag, Ghost, Prop Hunt, and competitive variants), automatic settings saving, and a cleaner preset list (`FULL` replaces `DEFAULT`/`NORMAL`; `DEV` is removed). It adds current CPU/GPU clocks in GHz (`CCS`/`GCS`), owned/equipped cosmetic counts (`COS`/`EC`), and the local player's color code (`RGB`). New installs start with the `MINIMAL` metric set. The PC path is validated locally; headset validation is still required.
 - Fixed the VR camera-change rebuild: the HUD now recreates its columns cleanly instead of throwing null-reference errors, covering the view with an unscaled panel, or hiding the text. Menu buttons also update their selected state immediately on press.
 
 ## INSTALL
