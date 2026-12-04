@@ -345,7 +345,7 @@ It includes stereo-instancing macros so the UI renders correctly in single-pass/
 - `PATCHES` counts every Harmony-patched method in the process, including other mods.
 - `ALIVE` depends on the active game mode's infected/frozen/hunted lists.
 - `VRAM` shows dedicated video memory on discrete GPUs and shared GPU memory on integrated graphics, so both report usable values.
-- `GCS` depends on the GPU driver exposing Level Zero Sysman. On this Intel Iris Xe host it reports the resolved GPU clock in MHz; unsupported adapters show `N/A`.
+- `GCS` depends on the GPU driver exposing Level Zero Sysman.
 - `COS` counts unique owned cosmetic item IDs. `EC` counts equipped slots, including holdables.
 - `RGB` reads `VRRig.LocalRig.playerColor` and converts each channel to `0-9` with the game's own mapping (`RoundToInt(channel * 9)`). It shows `N/A` until the local rig color is initialized.
 - Headset battery is read from `Prop_DeviceBatteryPercentage_Float` in SteamVR/OpenVR first, then from `OVRPlugin.batteryLevel` for Meta standalone and Horizon Link sessions. It is requested again every 3 seconds; no cached value is reused indefinitely.
