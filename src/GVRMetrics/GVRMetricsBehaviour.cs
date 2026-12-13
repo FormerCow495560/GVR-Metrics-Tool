@@ -57,7 +57,7 @@ namespace GVRMetrics
                 _menu.Update(_camera, mouseDown, triggerDown);
             }
 
-            _collector.UpdateFrame();
+            _collector.UpdateFrame(_camera);
         }
 
         private void LateUpdate()
@@ -257,6 +257,11 @@ namespace GVRMetrics
             {
                 _graphs.Dispose();
                 _graphs = null;
+            }
+            if (_collector != null)
+            {
+                _collector.Dispose();
+                _collector = null;
             }
             if (_settings != null)
             {

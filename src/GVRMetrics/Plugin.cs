@@ -12,7 +12,8 @@ namespace GVRMetrics
     {
         public const string PluginGuid = "com.gorillavr.gvrmetrics";
         public const string PluginName = "GVR Metrics Tool";
-        public const string PluginVersion = "1.0";
+        public const string PluginVersion = "1.1";
+        private const string EmbeddedBundleResource = "GVRMetrics.gvr_assets";
 
         internal static GVRMetricsPlugin Instance;
         internal static ManualLogSource LogSource;
@@ -39,6 +40,92 @@ namespace GVRMetrics
         }
 
         private void LoadAssets()
+        {
+            if (TryLoadEmbeddedBundle())
+            {
+                Logger.LogInfo("Loaded embedded asset bundle (font + shader).");
+            }
+            else
+            {
+                LoadExternalBundle();
+            }
+
+            if (OverlayFont == null)
+            {
+                OverlayFont = LoadFallbackFont();
+                UsingBundledFont = false;
+            }
+
+            if (OverlayShader == null)
+            {
+                OverlayShader = Shader.Find("UI/Default");
+                if (OverlayShader == null)
+                {
+                    OverlayShader = Shader.Find("Sprites/Default");
+                }
+                Logger.LogWarning("Using fallback overlay shader. Always-on-top rendering may be limited.");
+            }
+        }
+
+        private bool TryLoadEmbeddedBundle()
+        {
+            try
+            {
+                Assembly assembly = Assembly.GetExecutingAssembly();
+                using (Stream stream = assembly.GetManifestResourceStream(EmbeddedBundleResource))
+                {
+                    if (stream == null)
+                    {
+                        return false;
+                    }
+
+                    byte[] data = new byte[stream.Length];
+                    int offset = 0;
+                    while (offset < data.Length)
+                    {
+                        int read = stream.Read(data, offset, data.Length - offset);
+                        if (read <= 0)
+                        {
+                            break;
+                        }
+                        offset += read;
+                    }
+
+                    if (offset != data.Length)
+                    {
+                        return false;
+                    }
+
+                    Bundle = AssetBundle.LoadFromMemory(data);
+                    if (Bundle == null)
+                    {
+                        return false;
+                    }
+
+                    OverlayFont = LoadFontFromBundle();
+                    OverlayShader = LoadShaderFromBundle();
+                    UsingBundledFont = OverlayFont != null;
+
+                    if (OverlayFont == null)
+                    {
+                        Logger.LogWarning("Embedded font 'UtopiumOldRemake' was not found.");
+                    }
+                    if (OverlayShader == null)
+                    {
+                        Logger.LogWarning("Embedded shader 'GVRMetricsOverlay' was not found.");
+                    }
+
+                    return OverlayFont != null || OverlayShader != null;
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning("Could not load embedded asset bundle: " + ex.Message);
+                return false;
+            }
+        }
+
+        private void LoadExternalBundle()
         {
             string dllDir = null;
             try
@@ -91,22 +178,6 @@ namespace GVRMetrics
                 {
                     Logger.LogWarning("Could not load asset bundle at " + path + ": " + ex.Message);
                 }
-            }
-
-            if (OverlayFont == null)
-            {
-                OverlayFont = LoadFallbackFont();
-                UsingBundledFont = false;
-            }
-
-            if (OverlayShader == null)
-            {
-                OverlayShader = Shader.Find("UI/Default");
-                if (OverlayShader == null)
-                {
-                    OverlayShader = Shader.Find("Sprites/Default");
-                }
-                Logger.LogWarning("Using fallback overlay shader. Always-on-top rendering may be limited.");
             }
         }
 

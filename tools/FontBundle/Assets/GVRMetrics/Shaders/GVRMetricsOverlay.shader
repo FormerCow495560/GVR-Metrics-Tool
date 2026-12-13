@@ -5,6 +5,7 @@ Shader "GVRMetrics/Overlay"
         [PerRendererData] _MainTex ("Texture", 2D) = "white" {}
         _Color ("Tint", Color) = (1,1,1,1)
         _TextureSampleAdd ("Texture Sample Add", Vector) = (0,0,0,0)
+        _OutlineWidth ("Outline Width (texels)", Float) = 0
     }
 
     SubShader
@@ -50,8 +51,10 @@ Shader "GVRMetrics/Overlay"
             };
 
             sampler2D _MainTex;
+            float2 _MainTex_TexelSize;
             fixed4 _Color;
             fixed4 _TextureSampleAdd;
+            float _OutlineWidth;
 
             v2f vert(appdata_t v)
             {
@@ -67,7 +70,13 @@ Shader "GVRMetrics/Overlay"
 
             fixed4 frag(v2f i) : SV_Target
             {
-                fixed4 tex = tex2D(_MainTex, i.texcoord);
+                // Force base-level sampling: no mipmaps, so text (and
+                // geometry-based outline/shadow copies) stay hard
+                // nearest-neighbour pixels at every minification.
+                // (Atlas-neighbour shader outlines bleed into adjacent
+                // glyph cells in the atlas and draw boxes; outlines
+                // are done with geometry copies instead.)
+                fixed4 tex = tex2Dlod(_MainTex, float4(i.texcoord, 0.0, 0.0));
                 return (tex + _TextureSampleAdd) * i.color;
             }
             ENDCG

@@ -651,6 +651,29 @@ namespace GVRMetrics
 
             try
             {
+                CVRSystem system = OpenVR.System;
+                if (system != null)
+                {
+                    var error = ETrackedPropertyError.TrackedProp_Success;
+                    float rate = system.GetFloatTrackedDeviceProperty(
+                        OpenVR.k_unTrackedDeviceIndex_Hmd,
+                        ETrackedDeviceProperty.Prop_DisplayFrequency_Float,
+                        ref error);
+                    if (error == ETrackedPropertyError.TrackedProp_Success &&
+                        rate >= 30f && rate <= 360f)
+                    {
+                        _hz = rate;
+                        return _hz;
+                    }
+                }
+            }
+            catch
+            {
+                // Not running on SteamVR.
+            }
+
+            try
+            {
                 var displays = new List<XRDisplaySubsystem>();
                 SubsystemManager.GetSubsystems(displays);
                 for (int i = 0; i < displays.Count; i++)

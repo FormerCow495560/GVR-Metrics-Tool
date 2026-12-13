@@ -6,16 +6,17 @@ The plugin also includes an in-game settings menu, metric toggles, presets, and 
 
 ## STATUS
 
-- Version `v1.0`.
+- Version `v1.1`.
 - Source builds cleanly for `netstandard2.1` against the installed Gorilla Tag assemblies.
 - Target game build: Unity `6000.2.9f1`, BepInEx `5.4.23.5` (Mono, 64-bit).
-- Built bundle: `tools/FontBundle/Build/gvr_assets` (font + shader with stereo-instancing variants).
-- Packaged at: `dist/GVRMetrics-v1.0.zip`.
-- Previous releases: `dist/GVRMetrics-BETA-1.3.1.zip`, `dist/GVRMetrics-BETA-1.3.0.zip`, and `dist/GVRMetrics-BETA-1.2.1.zip`.
+- Built bundle: `tools/FontBundle/Build/gvr_assets` (font + shader with stereo-instancing variants). The bundle is embedded in `GVRMetrics.dll` as `GVRMetrics.gvr_assets`, so the DLL alone contains the font and shader.
+- Packaged at: `dist/GVRMetrics-v1.1.zip`.
+- Previous releases: `v1.0`, `dist/GVRMetrics-BETA-1.3.1.zip`, `dist/GVRMetrics-BETA-1.3.0.zip`, and `dist/GVRMetrics-BETA-1.2.1.zip`.
 - Installed on this machine at:
   - `BepInEx/plugins/GVRMetrics/GVRMetrics.dll`
   - `BepInEx/plugins/GVRMetrics/gvr_assets`
-- `v1.0` is the first stable release. It includes the `BETA 1.3.1` feature set: wrist-hand selection, configurable max metrics per column, a 0.10-4.00 distance/text-scale range, tag-timer support across all tag-based modes (Infection, Hunt, Ambush, Freeze Tag, Ghost, Prop Hunt, and competitive variants), automatic settings saving, and a cleaner preset list (`FULL` replaces `DEFAULT`/`NORMAL`; `DEV` is removed). It adds current CPU/GPU clocks in GHz (`CCS`/`GCS`), owned/equipped cosmetic counts (`COS`/`EC`), and the local player's color code (`RGB`). New installs start with the `MINIMAL` metric set. The PC path is validated locally; headset validation is still required.
+  - `BepInEx/plugins/GVRMetrics/gvr_assets.manifest`
+- `v1.1` adds GPU frame time (`GFT`), CPU frame time (`CFT`), frame-time variance (`FTV`), dropped frames (`DROP`), CPU/GPU temperature (`CPU TEMP`/`GPU TEMP`), GC allocation and collection counters (`GC ALC`/`GC COL`), and render statistics (`DRAWS`, `BATCH`, `SPC`, `TRIS`). Text now uses point filtering for a sharp HUD, `SPACE` is anchored once in world space so it cannot jitter, and the font/shader bundle ships inside the DLL. New installs start with the `MINIMAL` metric set. The PC path is validated locally; headset validation is still required.
 - Fixed the VR camera-change rebuild: the HUD now recreates its columns cleanly instead of throwing null-reference errors, covering the view with an unscaled panel, or hiding the text. Menu buttons also update their selected state immediately on press.
 
 ## INSTALL
@@ -27,25 +28,25 @@ The plugin also includes an in-game settings menu, metric toggles, presets, and 
    Gorilla Tag\BepInEx\plugins\GVRMetrics\
    ```
 
-   The folder must contain:
+   The DLL is required. The bundle files are optional fallbacks because the DLL embeds the same font and shader:
 
    ```text
    GVRMetrics.dll
-   gvr_assets
-   gvr_assets.manifest   (optional)
+   gvr_assets              (optional)
+   gvr_assets.manifest     (optional)
    ```
 
 3. Start Gorilla Tag through Steam.
 4. Check `Gorilla Tag\BepInEx\LogOutput.log` for:
 
    ```text
-   GVR Metrics Tool 1.0 loading...
-   Loaded asset bundle: ...\gvr_assets
+   GVR Metrics Tool 1.1 loading...
+   Loaded embedded asset bundle (font + shader).
    GVR Metrics Tool ready. Press M (PC) or double-tap Y (VR) for the menu.
    Overlay ready. Font: UtopiumOldRemake. Shader: GVRMetrics/Overlay
    ```
 
-If the bundle cannot be loaded, the plugin falls back to a built-in font and `UI/Default`; the overlay still works, but the custom always-on-top shader may be replaced by the fallback shader.
+If the embedded bundle cannot be loaded, the plugin tries `gvr_assets` next to the DLL, then falls back to a built-in font and `UI/Default`; the overlay still works, but the custom always-on-top shader may be replaced by the fallback shader.
 
 ## CONTROLS
 
@@ -76,18 +77,19 @@ Settings save automatically whenever a change is made. The footer has a `CLOSE` 
 
 ## HUD
 
-- **1–20 stats per column** (default 10). Extra stats flow into additional columns. The 56 built-in metrics fit in 6 columns at the default setting. Very low values create more columns and a wider panel.
+- **1–20 stats per column** (default 10). Extra stats flow into additional columns. The 68 built-in metrics fit in 7 columns at the default setting. Very low values create more columns and a wider panel.
 - Default sort is **alphabetical**. Sort modes are `ALPHA`, `CATEGORY`, and `SPEC` (catalog order).
 - Anchors: `FIXED`, `SPACE`, `WRIST`.
 - `FIXED` is camera-relative and uses the X/Y offsets, matching the old `CENTER` behavior.
-- `SPACE` is locked to a world-space compass bearing and uses **pitch** and **yaw** in degrees instead of X/Y offsets. `0, 0` points north, and yaw wraps so `360` is the same as `0`. The panel remains at the chosen bearing while the player turns.
+- `SPACE` is locked to a world-space compass bearing and uses **pitch** and **yaw** in degrees instead of X/Y offsets. `0, 0` points north, and yaw wraps so `360` is the same as `0`. The panel is anchored once at the chosen bearing and then stays fixed in world space while the player turns or moves.
 - `WRIST` follows the selected left or right hand when a valid hand transform is available, uses the X/Y offsets, and falls back to the matching wrist-side position otherwise. The wrist hand defaults to left and is saved.
 - X/Y offsets are in meters. Distance and text scale range from `0.10` to `4.00`. Max metrics per column ranges from `1` to `20`.
+- All overlay and menu text uses the font atlas with `FilterMode.Point`, so glyphs stay sharp at every scale. The filter is reapplied whenever the dynamic font atlas is rebuilt.
 - Text scale, drop shadow, background opacity, dynamic/static colors, and poll interval are adjustable.
 - The header (`GVR METRICS`, stats summary, separator line) and the `M OR DOUBLE Y MENU` footer hint can be hidden with `OVERLAY → HEADER`. Hiding them reclaims both spaces so the metric rows move up and the graph panel follows.
-- Values show `N/A` when the game does not expose them. Metrics that are disabled are not evaluated.
+- Values show `N/A` when the game does not expose them. `N/A` always uses the muted grey palette color. Metrics that are disabled are not evaluated.
 - Long values wrap onto extra lines at word boundaries. Words that are wider than the value column are hyphenated and continue on the next line. A wrapped row grows in height so it never overlaps the metric below it.
-- `FIXED` is positioned on layout changes. `SPACE` is recalculated each frame against the world bearing, and `WRIST` uses a short smoothing filter. HUD and graph updates run in `LateUpdate`.
+- `FIXED` is positioned on layout changes, and the camera-local position is not rewritten every frame. `SPACE` is anchored once in world space and then only its scale is refreshed, so it has zero position jitter. `WRIST` uses a short smoothing filter. HUD and graph updates run in `LateUpdate`.
 - Turning the HUD off hides the HUD, graph panel, and their green accent bar while preserving the individual graph toggles.
 
 Default layout values:
@@ -145,6 +147,18 @@ Graphs: ON
 | `FPS` | Smoothed frames per second. |
 | `HZ` | Headset display refresh rate. |
 | `FT` | Smoothed frame time in ms. |
+| `GFT` | GPU frame time in ms from Unity's `FrameTimingManager`. Shows `N/A` when the platform does not expose GPU timing. |
+| `CFT` | CPU frame time in ms from `FrameTimingManager`, falling back to the wall-clock frame time. |
+| `FTV` | Standard deviation of the last 120 frame times in ms (frame-time jitter). |
+| `DROP` | Frames that missed the display deadline since the last stats reset. A frame counts as dropped when it exceeds 1.5x the headset refresh interval. |
+| `CPU TEMP` | CPU package/thermal-zone temperature in degrees Celsius from Windows PDH thermal-zone counters. |
+| `GPU TEMP` | GPU temperature in degrees Celsius from NVIDIA NVML, Intel Level Zero Sysman, or AMD ADL. Integrated GPUs that expose no separate sensor use the shared CPU die thermal zone. |
+| `GC ALC` | Managed allocations per frame on the main thread in KB, smoothed. |
+| `GC COL` | Total generation-0 garbage collections since the process started. |
+| `DRAWS` | Render draw calls from the Unity render profiler counter. |
+| `BATCH` | Render batches from the Unity render profiler counter. |
+| `SPC` | SetPass calls from the Unity render profiler counter. |
+| `TRIS` | Rendered triangles from the Unity render profiler counter. |
 | `ASW` | ASW / motion smoothing (`ON` / `OFF`). |
 | `BAT` | Headset battery percentage, polled from SteamVR/OpenVR or the Meta/Oculus runtime every 3 seconds. |
 | `RES` | Current per-eye render resolution (`WIDTHxHEIGHT`) and updates when dynamic resolution changes. |
@@ -166,19 +180,19 @@ Graphs: ON
 | `SESS` | Session playtime. |
 | `PID` | Photon actor number, falling back to the PlayFab or Photon user ID. |
 | `PATCHES` | Number of Harmony-patched methods (all loaded mods). |
-| `CCS` | Current CPU clock in GHz, from the Windows `Actual Frequency` performance counter with a nominal-clock fallback. |
-| `GCS` | Current GPU clock in GHz, read through Intel Level Zero Sysman when available. |
+| `CCS` | Current CPU clock in GHz. |
+| `GCS` | Current GPU clock in GHz. |
 | `COS` | Number of cosmetics owned by the local player. |
 | `EC` | Number of cosmetic slots currently equipped. |
 | `RGB` | Local player's color code, where each channel is `0-9` and maps to `0-255`. The value is drawn in the player's color, so `9, 0, 0` is red. |
 
 Dynamic colors use thresholds for FPS, frame time, ping, jitter, battery, CPU/GPU load, memory pressure, status, grounded, freeze, master client, and modded state. Static mode uses a fixed value color. `RGB` always uses the local player's color, even when dynamic colors are off.
 
-Hardware metrics use Windows APIs directly: `GetSystemTimes` for CPU load, Performance Data Helper (PDH) for CPU clock, GPU engine, and adapter-memory counters, `GlobalMemoryStatusEx` for RAM, DXGI for GPU identity, Intel Level Zero Sysman for GPU clock, and the registry for the CPU name. Values show `N/A` if a counter is unavailable on the host system.
+Hardware metrics use Windows APIs directly: `GetSystemTimes` for CPU load, Performance Data Helper (PDH) for CPU clock, CPU temperature, GPU engine, and adapter-memory counters, `GlobalMemoryStatusEx` for RAM, DXGI for GPU identity, Intel Level Zero Sysman for GPU clock/temperature, NVIDIA NVML and AMD ADL for GPU temperature, and the registry for the CPU name. Unity's `FrameTimingManager` supplies GPU/CPU frame timing, `ProfilerRecorder` supplies render statistics, and `GC` supplies allocation/collection counters. Values show `N/A` (always grey) if a counter is unavailable on the host system.
 
 ## GRAPHS
 
-The graph panel is placed directly under the HUD, with a small gap and no overlap, and can be enabled from the `GRAPHS` tab or the `OVERLAY` tab. Graphs are **on by default** in `v1.0`. For `FIXED` and `WRIST`, if there is not enough room below the HUD, the graph panel moves above it and both panels are clamped to stay inside the view. With `SPACE`, the graph follows the HUD on its world bearing. Turning the HUD off hides the graph panel as well.
+The graph panel is placed directly under the HUD, with a small gap and no overlap, and can be enabled from the `GRAPHS` tab or the `OVERLAY` tab. Graphs are **on by default** in `v1.1`. For `FIXED` and `WRIST`, if there is not enough room below the HUD, the graph panel moves above it and both panels are clamped to stay inside the view. With `SPACE`, the graph canvas is reparented to world space and follows the HUD on its bearing, so neither panel jitters. Turning the HUD off hides the graph panel as well.
 
 - `FPS` — smoothed frames per second.
 - `FRAME TIME` — smoothed frame time in ms.
@@ -217,7 +231,7 @@ Important fields:
 
 ```json
 {
-  "SettingsVersion": 5,
+  "SettingsVersion": 6,
   "OverlayEnabled": true,
   "ShowHeader": true,
   "Anchor": "FIXED",
@@ -244,7 +258,7 @@ Important fields:
 
 `SortMode` is `0` = alphabetical, `1` = category, `2` = spec/catalog order.
 
-`SettingsVersion` is used for one-time migrations. Settings created by `BETA 1.0.0` do not contain it, so on first launch `BETA 1.1.0` enabled the graph panel once and wrote `SettingsVersion: 1`. `BETA 1.2.0` migrated to `SettingsVersion: 2` by enabling `ROT`. `BETA 1.3.0` migrated to `SettingsVersion: 3`: `CENTER` becomes `FIXED`, removed anchors fall back to `FIXED`, new resolution and hardware metrics are enabled once, and unknown/removed metric names are ignored. `BETA 1.3.1` migrates to `SettingsVersion: 4`, removes the `DEV` preset, renames `NORMAL`/`DEFAULT` to `FULL`, adds wrist-hand and max-column defaults, and leaves existing metric selections and layout values untouched. It then migrates to `SettingsVersion: 5` by enabling `CCS`, `GCS`, `COS`, `EC`, and `RGB` once. `v1.0` keeps `SettingsVersion: 5`. New installs start with `MINIMAL` and are written directly at version 5.
+`SettingsVersion` is used for one-time migrations. Settings created by `BETA 1.0.0` do not contain it, so on first launch `BETA 1.1.0` enabled the graph panel once and wrote `SettingsVersion: 1`. `BETA 1.2.0` migrated to `SettingsVersion: 2` by enabling `ROT`. `BETA 1.3.0` migrated to `SettingsVersion: 3`: `CENTER` becomes `FIXED`, removed anchors fall back to `FIXED`, new resolution and hardware metrics are enabled once, and unknown/removed metric names are ignored. `BETA 1.3.1` migrates to `SettingsVersion: 4`, removes the `DEV` preset, renames `NORMAL`/`DEFAULT` to `FULL`, adds wrist-hand and max-column defaults, and leaves existing metric selections and layout values untouched. It then migrates to `SettingsVersion: 5` by enabling `CCS`, `GCS`, `COS`, `EC`, and `RGB` once. `v1.1` migrates to `SettingsVersion: 6` by enabling `GFT`, `CFT`, `FTV`, `DROP`, `CPU TEMP`, `GPU TEMP`, `GC ALC`, `GC COL`, `DRAWS`, `BATCH`, `SPC`, and `TRIS` once. New installs start with `MINIMAL` and are written directly at version 6.
 
 ## BUILD FROM SOURCE
 

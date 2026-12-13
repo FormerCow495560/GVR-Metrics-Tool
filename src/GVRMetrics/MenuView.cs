@@ -114,6 +114,7 @@ namespace GVRMetrics
                 button.Selected = i == _tab;
                 button.OnColor = Palette.AccentDim;
                 button.BaseColor = Palette.PanelAlt;
+                UIFactory.ApplyTextEffect(button.Label, 1);
                 _tabButtons[i] = button;
             }
 
@@ -133,8 +134,10 @@ namespace GVRMetrics
 
             _footerClose = UIFactory.CreateButton(_panel, "Close", "CLOSE", 410f, -MenuH * 0.5f + FooterH * 0.5f, 150f, 34f,
                 Close, _settings.Data.Shadow, 17);
+            UIFactory.ApplyTextEffect(_footerClose.Label, 1);
 
             CreateRay(camera);
+            RefreshMenuTextEffects();
 
             _root.gameObject.SetActive(false);
             _open = false;
@@ -354,11 +357,11 @@ namespace GVRMetrics
             }
 
             const float distance = 1.7f;
-            float vfov = camera.fieldOfView * Mathf.Deg2Rad;
-            float aspect = Mathf.Max(0.5f, camera.aspect);
-            float hfov = 2f * Mathf.Atan(Mathf.Tan(vfov * 0.5f) * aspect);
-            float desiredWidth = 0.55f * 2f * Mathf.Tan(hfov * 0.5f) * distance;
-            float scale = Mathf.Clamp(desiredWidth / MenuW, 0.001f, 0.0022f);
+
+            // One canvas unit maps to one eye-texture pixel, so the font
+            // atlas is shown at its native raster size instead of being
+            // resampled at a fractional scale.
+            float scale = UIFactory.PixelPerfectScale(camera, distance);
 
             Transform view = camera.transform;
             Vector3 forward = view.forward;
@@ -636,6 +639,14 @@ namespace GVRMetrics
                         v => _settings.Data.WristHand = Mathf.RoundToInt(v) == 1 ? "RIGHT" : "LEFT",
                         v => Mathf.RoundToInt(v) == 1 ? "RIGHT" : "LEFT");
                 }
+                else
+                {
+                    // FIXED only: keep the panel upright (no Z twist)
+                    // while it follows the view.
+                    AddToggle(_content, "RollLock", "ROLL LOCK", -240f, 110f, 440f, 34f,
+                        () => _settings.Data.FixedRollLock,
+                        () => { _settings.Data.FixedRollLock = !_settings.Data.FixedRollLock; ApplyChange("ROLL LOCK " + OnOff(_settings.Data.FixedRollLock)); }, 15);
+                }
                 AddStepper(_content, "OffsetX", "X OFFSET", -240f, 70f, 440f, -2f, 2f, 0.02f, false,
                     () => _settings.Data.OffsetX,
                     v => _settings.Data.OffsetX = v,
@@ -652,13 +663,13 @@ namespace GVRMetrics
                 v => _settings.Data.Distance = v,
                 v => v.ToString("0.00") + "M");
 
-            AddStepper(_content, "TextScale", "TEXT SCALE", -240f, -50f, 440f, 0.10f, 4f, 0.05f, false,
+            AddStepper(_content, "Scale", "SCALE", -240f, -50f, 440f, 0.10f, 4f, 0.05f, false,
                 () => _settings.Data.TextScale,
                 v => _settings.Data.TextScale = v,
                 v => v.ToString("0.00") + "X");
 
             AddText(_content, "AnchorHint",
-                space ? "PITCH / YAW IN DEGREES  /  0,0 = NORTH  /  1.0 = 1M" : "OFFSETS IN METERS  /  DISTANCE 1.0 = 1 METER",
+                space ? "PITCH / YAW IN DEGREES  /  0,0 = STRAIGHT AHEAD  /  1.0 = 1M" : "OFFSETS IN METERS  /  DISTANCE 1.0 = 1 METER",
                 12, Palette.Muted, TextAnchor.MiddleLeft, -460f, -96f, 440f, 20f, _settings.Data.Shadow);
 
             AddAction(_content, "ResetLayout", "RESET LAYOUT", -240f, -138f, 440f, 34f,
@@ -695,9 +706,10 @@ namespace GVRMetrics
                 v => _settings.Data.MaxMetricsPerColumn = Mathf.RoundToInt(v),
                 v => Mathf.RoundToInt(v).ToString());
 
-            AddToggle(_content, "Shadow", "SHADOW", 130f, -40f, 210f, 32f,
-                () => _settings.Data.Shadow,
-                () => { _settings.Data.Shadow = !_settings.Data.Shadow; ApplyChange("SHADOW " + OnOff(_settings.Data.Shadow)); }, 15);
+            MenuButton textEffectButton = AddAction(_content, "TextEffect", "TEXT: SHADOW", 130f, -40f, 210f, 32f,
+                CycleTextEffect, 15);
+            textEffectButton.LabelProvider = () => "TEXT: " + TextEffectName(_settings.TextEffect);
+            textEffectButton.Refresh();
 
             AddToggle(_content, "Dynamic", "DYNAMIC COLORS", 350f, -40f, 210f, 32f,
                 () => _settings.Data.DynamicColors,
@@ -754,12 +766,12 @@ namespace GVRMetrics
                 float y = 165f - row * 36f;
                 MetricId id = def.Id;
                 AddToggle(_content, "Metric" + index, def.Label + "  " + def.FullName, x, y, 440f, 34f,
-                    () => _settings.IsEnabled(id),
+                    () => _settings.IsEnabled(id.ToString()),
                     () =>
                     {
-                        _settings.Toggle(id);
+                        _settings.Toggle(id.ToString());
                         _overlay.SetDirty();
-                        ApplyChange("METRIC " + def.Label + " " + OnOff(_settings.IsEnabled(id)));
+                        ApplyChange("METRIC " + def.Label + " " + OnOff(_settings.IsEnabled(id.ToString())));
                     }, 14);
             }
 
@@ -802,7 +814,15 @@ namespace GVRMetrics
                 }, 15);
 
             AddAction(_content, "CompMetrics", "COMP SET", 370f, bottom, 150f, 32f,
-                () => { _settings.ApplyPreset("COMP"); _overlay.SetDirty(); ApplyChange("PRESET: COMP"); }, 15);
+                () =>
+                {
+                    if (_settings.ApplyPreset("COMP"))
+                    {
+                        _overlay.SetDirty();
+                        ApplyChange("PRESET: COMP");
+                        RebuildContent();
+                    }
+                }, 15);
         }
 
         private void BuildGraphsTab()
@@ -825,21 +845,55 @@ namespace GVRMetrics
                 () => _settings.Data.GraphPing,
                 () => { _settings.Data.GraphPing = !_settings.Data.GraphPing; ApplyChange("PING GRAPH " + OnOff(_settings.Data.GraphPing)); }, 16);
 
-            AddStepper(_content, "GraphScale2", "GRAPH SCALE", 0f, 50f, 440f, 0.5f, 2f, 0.05f, false,
+            AddToggle(_content, "GraphGft", "GFT", -300f, 65f, 280f, 34f,
+                () => _settings.Data.GraphGpuFrameTime,
+                () => { _settings.Data.GraphGpuFrameTime = !_settings.Data.GraphGpuFrameTime; ApplyChange("GFT GRAPH " + OnOff(_settings.Data.GraphGpuFrameTime)); }, 16);
+
+            AddToggle(_content, "GraphCft", "CFT", 0f, 65f, 280f, 34f,
+                () => _settings.Data.GraphCpuFrameTime,
+                () => { _settings.Data.GraphCpuFrameTime = !_settings.Data.GraphCpuFrameTime; ApplyChange("CFT GRAPH " + OnOff(_settings.Data.GraphCpuFrameTime)); }, 16);
+
+            AddToggle(_content, "GraphVel", "VEL", 300f, 65f, 280f, 34f,
+                () => _settings.Data.GraphVelocity,
+                () => { _settings.Data.GraphVelocity = !_settings.Data.GraphVelocity; ApplyChange("VEL GRAPH " + OnOff(_settings.Data.GraphVelocity)); }, 16);
+
+            AddToggle(_content, "GraphGc", "GC ALC", -300f, 25f, 280f, 34f,
+                () => _settings.Data.GraphGcAllocation,
+                () => { _settings.Data.GraphGcAllocation = !_settings.Data.GraphGcAllocation; ApplyChange("GC GRAPH " + OnOff(_settings.Data.GraphGcAllocation)); }, 16);
+
+            AddToggle(_content, "GraphCpuUse", "CPU %", 0f, 25f, 280f, 34f,
+                () => _settings.Data.GraphCpuUsage,
+                () => { _settings.Data.GraphCpuUsage = !_settings.Data.GraphCpuUsage; ApplyChange("CPU GRAPH " + OnOff(_settings.Data.GraphCpuUsage)); }, 16);
+
+            AddToggle(_content, "GraphGpuUse", "GPU %", 300f, 25f, 280f, 34f,
+                () => _settings.Data.GraphGpuUsage,
+                () => { _settings.Data.GraphGpuUsage = !_settings.Data.GraphGpuUsage; ApplyChange("GPU GRAPH " + OnOff(_settings.Data.GraphGpuUsage)); }, 16);
+
+            AddStepper(_content, "GraphScale2", "GRAPH SCALE", 0f, -20f, 440f, 0.5f, 2f, 0.05f, false,
                 () => _settings.Data.GraphScale,
                 v => _settings.Data.GraphScale = v,
                 v => v.ToString("0.00") + "X");
 
-            AddAction(_content, "ClearGraphs", "CLEAR GRAPH HISTORY", 0f, -5f, 440f, 36f,
+            AddStepper(_content, "GraphSamples", "SAMPLES", 0f, -60f, 440f, 50f, 200f, 10f, true,
+                () => _settings.Data.GraphSamples,
+                v => _settings.Data.GraphSamples = Mathf.RoundToInt(v),
+                v => Mathf.RoundToInt(v).ToString());
+
+            AddStepper(_content, "MaxGraphs", "MAX GRAPHS / COLUMN", 0f, -100f, 440f, 1f, 5f, 1f, true,
+                () => _settings.Data.MaxGraphsPerColumn,
+                v => _settings.Data.MaxGraphsPerColumn = Mathf.RoundToInt(v),
+                v => Mathf.RoundToInt(v).ToString());
+
+            AddAction(_content, "ClearGraphs", "CLEAR GRAPH HISTORY", 0f, -145f, 440f, 36f,
                 () =>
                 {
                     _graphs.Clear();
                     SetStatus("GRAPH HISTORY CLEARED");
                 }, 16);
 
-            AddText(_content, "GraphHint", "THE PANEL SITS DIRECTLY UNDER THE HUD AND HIDES WHEN DISABLED.\n" +
-                "GRAPHS SAMPLE AT 10 HZ AND KEEP 120 SAMPLES (12 SECONDS).", 13, Palette.TextDim, TextAnchor.MiddleLeft,
-                -460f, -65f, 920f, 60f, _settings.Data.Shadow);
+            AddText(_content, "GraphHint", "THE PANEL IS ATTACHED UNDER THE HUD AND HIDES WHEN DISABLED.\n" +
+                "GRAPHS SAMPLE AT 10 HZ; SAMPLES SET THE HISTORY LENGTH (50-200).", 13, Palette.TextDim, TextAnchor.MiddleLeft,
+                -460f, -190f, 920f, 44f, _settings.Data.Shadow);
         }
 
         private void BuildPresetsTab()
@@ -855,23 +909,33 @@ namespace GVRMetrics
                 int row = i / 2;
                 float x = col == 0 ? -240f : 240f;
                 float y = 160f - row * 50f;
-                AddAction(_content, "Preset" + i, preset, x, y, 440f, 42f,
+                MenuButton button = AddAction(_content, "Preset" + i, preset, x, y, 440f, 42f,
                     () =>
                     {
-                        _settings.ApplyPreset(preset);
+                        if (!_settings.ApplyPreset(preset))
+                        {
+                            SetStatus("CUSTOM SLOT EMPTY - SAVE FIRST");
+                            return;
+                        }
                         _overlay.SetDirty();
-                        _overlay.RefreshAppearance(_camera);
-                        _graphs.RefreshAppearance(_camera);
                         ApplyChange("PRESET: " + preset);
+                        RebuildContent();
                     }, 17);
+
+                if (i >= 3)
+                {
+                    int slot = i - 3;
+                    button.IsOn = () => _settings.HasCustomSlot(slot);
+                    button.Refresh();
+                }
             }
 
             AddAction(_content, "SaveC1", "SAVE CUSTOM 1", -300f, -55f, 280f, 36f,
-                () => { _settings.SaveCustomSlot(0); SetStatus("SAVED CUSTOM 1"); }, 15);
+                () => SaveCustomSlot(0, "SAVED CUSTOM 1"), 15);
             AddAction(_content, "SaveC2", "SAVE CUSTOM 2", 0f, -55f, 280f, 36f,
-                () => { _settings.SaveCustomSlot(1); SetStatus("SAVED CUSTOM 2"); }, 15);
+                () => SaveCustomSlot(1, "SAVED CUSTOM 2"), 15);
             AddAction(_content, "SaveC3", "SAVE CUSTOM 3", 300f, -55f, 280f, 36f,
-                () => { _settings.SaveCustomSlot(2); SetStatus("SAVED CUSTOM 3"); }, 15);
+                () => SaveCustomSlot(2, "SAVED CUSTOM 3"), 15);
 
             AddAction(_content, "ResetAll", "RESET EVERYTHING", 0f, -112f, 420f, 38f,
                 () =>
@@ -915,7 +979,7 @@ namespace GVRMetrics
             AddInfoGrid(20f, 150f, 440f, 15f, 5, 11);
 
             AddInfoHeader("GRAPHS", 20f, -30f, 440f);
-            AddInfoText("FPS, FRAME TIME, PING. 10 HZ / 120 SAMPLES (12 S).",
+            AddInfoText("FPS, FT, PING, GFT, CFT, VEL, GC, CPU %, GPU %. 10 HZ.",
                 20f, -52f, 440f, 34f, 13);
             AddInfoHeader("PRESETS", 20f, -104f, 440f);
             AddInfoText("MINIMAL, COMP, FULL + 3 CUSTOM SLOTS.",
@@ -1014,6 +1078,7 @@ namespace GVRMetrics
             float x, float y, float width, float height, bool shadow)
         {
             Text text = UIFactory.CreateText(parent, name, content, size, color, alignment, x, y, width, height, shadow);
+            UIFactory.ApplyTextEffect(text, 1);
             RectTransform rect = text.rectTransform;
             if (alignment == TextAnchor.MiddleRight || alignment == TextAnchor.UpperRight || alignment == TextAnchor.LowerRight)
             {
@@ -1032,6 +1097,7 @@ namespace GVRMetrics
         {
             MenuButton button = UIFactory.CreateButton(parent, name, label, x, y, width, height, onClick,
                 _settings.Data.Shadow, fontSize);
+            UIFactory.ApplyTextEffect(button.Label, 1);
             _buttons.Add(button);
             _refreshers.Add(button.Refresh);
             return button;
@@ -1042,9 +1108,56 @@ namespace GVRMetrics
         {
             MenuButton button = UIFactory.CreateToggle(parent, name, label, x, y, width, height, isOn, onClick,
                 _settings.Data.Shadow, fontSize);
+            UIFactory.ApplyTextEffect(button.Label, 1);
             _buttons.Add(button);
             _refreshers.Add(button.Refresh);
             return button;
+        }
+
+        private void SaveCustomSlot(int slotIndex, string status)
+        {
+            if (_settings.SaveCustomSlot(slotIndex))
+            {
+                RebuildContent();
+                SetStatus(status);
+            }
+            else
+            {
+                SetStatus("SAVE FAILED");
+            }
+        }
+
+        private static string TextEffectName(int mode)
+        {
+            return mode == 2 ? "OUTLINE" : (mode == 1 ? "SHADOW" : "SOLID");
+        }
+
+        private void CycleTextEffect()
+        {
+            _settings.TextEffect = (_settings.TextEffect + 1) % 3;
+            ApplyChange("TEXT: " + TextEffectName(_settings.TextEffect));
+            RefreshMenuTextEffects();
+            RebuildContent();
+        }
+
+        private void RefreshMenuTextEffects()
+        {
+            // The menu always renders in shadow mode, regardless of
+            // the HUD text effect setting.
+            UIFactory.SetOutlineWidth(UIFactory.FontMaterial, 0f);
+
+            for (int i = 0; i < _tabButtons.Length; i++)
+            {
+                if (_tabButtons[i] != null && _tabButtons[i].Label != null)
+                {
+                    UIFactory.ApplyTextEffect(_tabButtons[i].Label, 1);
+                }
+            }
+
+            if (_footerClose != null && _footerClose.Label != null)
+            {
+                UIFactory.ApplyTextEffect(_footerClose.Label, 1);
+            }
         }
 
         private void ToggleGraphs()

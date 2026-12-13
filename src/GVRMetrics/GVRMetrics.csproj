@@ -9,7 +9,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <NoWarn>CS0436;CS0618;CS0649;CS0169;CS0414;CS1701;CS1702</NoWarn>
-    <GameDir>C:\Program Files (x86)\Steam\steamapps\common\Gorilla Tag</GameDir>
+    <GameDir Condition="'$(GORILLA_TAG_DIR)' != ''">$(GORILLA_TAG_DIR)</GameDir>
+    <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Gorilla Tag</GameDir>
     <ManagedDir>$(GameDir)\Gorilla Tag_Data\Managed</ManagedDir>
     <BepInExCore>$(GameDir)\BepInEx\core</BepInExCore>
   </PropertyGroup>
@@ -106,6 +107,11 @@
       <HintPath>$(ManagedDir)\Unity.XR.OpenVR.dll</HintPath>
       <Private>false</Private>
     </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\tools\FontBundle\Build\gvr_assets"
+                      LogicalName="GVRMetrics.gvr_assets" />
   </ItemGroup>
 
 </Project>

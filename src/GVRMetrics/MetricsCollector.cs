@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using GorillaGameModes;
 using GorillaLocomotion;
@@ -12,6 +13,7 @@ using HarmonyLib;
 using Photon.Pun;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using Valve.VR;
 
 namespace GVRMetrics
 {
@@ -30,7 +32,7 @@ namespace GVRMetrics
     public sealed class MetricsCollector
     {
         private readonly Settings _settings;
-        private readonly float _sessionStart;
+        private float _sessionStart;
         private float _lobbyStart;
         private string _lastRoom;
         private float _maxVelocity;
@@ -47,12 +49,33 @@ namespace GVRMetrics
         private int _ownedCosmeticsCount = -1;
         private float _ownedCosmeticsStamp = -999f;
 
+        private const int FrameSampleWindow = 120;
+
+        private readonly double[] _frameSamples = new double[FrameSampleWindow];
+        private readonly FrameTiming[] _frameTimings = new FrameTiming[1];
+        private int _frameSampleCount;
+        private int _frameSampleIndex;
+        private double _frameSampleSum;
+        private double _frameSampleSumSq;
+        private int _totalFrames;
+        private int _droppedFrames;
+        private float _gpuFrameTimeMs;
+        private float _cpuFrameTimeMs;
+        private long _lastGcAllocatedBytes;
+        private float _gcKbPerFrame;
+        private bool _gcAllocationValid;
+        private int _gcCollections;
+        private readonly RenderStatsSampler _renderStats = new RenderStatsSampler();
+        private float _nextRuntimeTimingAt;
+
         private static readonly MetricValue NotAvailable = new MetricValue("N/A", Palette.Muted);
 
         public MetricsCollector(Settings settings)
         {
             _settings = settings;
             _sessionStart = Time.realtimeSinceStartup;
+            _lastGcAllocatedBytes = GetAllocatedBytes();
+            _gcCollections = GC.CollectionCount(0);
         }
 
         public float CurrentFps
@@ -65,6 +88,31 @@ namespace GVRMetrics
             get { return _frameTimeMs; }
         }
 
+        public float CurrentGpuFrameTime
+        {
+            get { return _gpuFrameTimeMs; }
+        }
+
+        public float CurrentCpuFrameTime
+        {
+            get { return _cpuFrameTimeMs > 0f ? _cpuFrameTimeMs : _frameTimeMs; }
+        }
+
+        public float CurrentVelocity
+        {
+            get { return GetVelocity().magnitude; }
+        }
+
+        public float CurrentGcKbPerFrame
+        {
+            get { return _gcKbPerFrame; }
+        }
+
+        public bool CurrentGcAllocationValid
+        {
+            get { return _gcAllocationValid; }
+        }
+
         public float MaxVelocity
         {
             get { return _maxVelocity; }
@@ -72,24 +120,47 @@ namespace GVRMetrics
 
         public void ResetCounters()
         {
+            _sessionStart = Time.realtimeSinceStartup;
             _maxVelocity = 0f;
             _lobbyStart = Time.realtimeSinceStartup;
             _fpsWindowTime = 0f;
             _fpsWindowFrames = 0;
+            _frameSampleCount = 0;
+            _frameSampleIndex = 0;
+            _frameSampleSum = 0.0;
+            _frameSampleSumSq = 0.0;
+            _totalFrames = 0;
+            _droppedFrames = 0;
+            _gpuFrameTimeMs = 0f;
+            _cpuFrameTimeMs = 0f;
+            _gcKbPerFrame = 0f;
+            _gcAllocationValid = false;
+            _lastGcAllocatedBytes = GetAllocatedBytes();
         }
 
-        public void UpdateFrame()
+        public void UpdateFrame(Camera camera)
         {
-            float dt = Time.unscaledDeltaTime;
+            float rawDt = Time.unscaledDeltaTime;
+            float dt = rawDt;
             if (dt <= 0f)
             {
                 dt = 0.0001f;
             }
 
-            bool needFps = _settings.Enabled.Contains(MetricId.Fps) ||
+            bool needFps = _settings.Enabled.Contains(MetricId.Fps.ToString()) ||
                            (_settings.Data.Graphs && _settings.Data.GraphFps);
-            bool needFrameTime = _settings.Enabled.Contains(MetricId.FrameTime) ||
-                                 (_settings.Data.Graphs && _settings.Data.GraphFrameTime);
+            bool needFrameTime = _settings.Enabled.Contains(MetricId.FrameTime.ToString()) ||
+                                 _settings.Enabled.Contains(MetricId.CpuFrameTime.ToString()) ||
+                                 (_settings.Data.Graphs && _settings.Data.GraphFrameTime) ||
+                                 (_settings.Data.Graphs && _settings.Data.GraphCpuFrameTime);
+            bool needFrameTiming = _settings.Enabled.Contains(MetricId.GpuFrameTime.ToString()) ||
+                                   _settings.Enabled.Contains(MetricId.CpuFrameTime.ToString()) ||
+                                   (_settings.Data.Graphs && _settings.Data.GraphGpuFrameTime) ||
+                                   (_settings.Data.Graphs && _settings.Data.GraphCpuFrameTime);
+            bool needRenderStats = _settings.Enabled.Contains(MetricId.DrawCalls.ToString()) ||
+                                   _settings.Enabled.Contains(MetricId.Batches.ToString()) ||
+                                   _settings.Enabled.Contains(MetricId.SetPassCalls.ToString()) ||
+                                   _settings.Enabled.Contains(MetricId.Triangles.ToString());
 
             if (needFps)
             {
@@ -108,7 +179,15 @@ namespace GVRMetrics
                 _frameTimeMs = Mathf.Lerp(_frameTimeMs <= 0f ? dt * 1000f : _frameTimeMs, dt * 1000f, 0.12f);
             }
 
-            if (_settings.Enabled.Contains(MetricId.MaxVelocity))
+            SampleFrameStats(rawDt, needFrameTiming);
+            SampleGc();
+
+            if (needRenderStats)
+            {
+                _renderStats.Update(camera, false);
+            }
+
+            if (_settings.Enabled.Contains(MetricId.MaxVelocity.ToString()))
             {
                 float speed = GetVelocity().magnitude;
                 if (speed > _maxVelocity)
@@ -134,6 +213,286 @@ namespace GVRMetrics
                 _lobbyStart = 0f;
             }
             _lastInRoom = inRoom;
+        }
+
+        private void SampleFrameStats(float dt, bool captureFrameTiming)
+        {
+            if (dt <= 0f)
+            {
+                return;
+            }
+
+            double frameMs = dt * 1000.0;
+            _totalFrames++;
+
+            float hz = HardwareInfo.GetRefreshRate();
+            double targetMs = hz > 0f ? 1000.0 / hz : 1000.0 / 72.0;
+            if (frameMs > targetMs * 1.5)
+            {
+                _droppedFrames++;
+            }
+
+            double old = _frameSamples[_frameSampleIndex];
+            if (_frameSampleCount < FrameSampleWindow)
+            {
+                _frameSampleCount++;
+            }
+            else
+            {
+                _frameSampleSum -= old;
+                _frameSampleSumSq -= old * old;
+            }
+
+            _frameSamples[_frameSampleIndex] = frameMs;
+            _frameSampleSum += frameMs;
+            _frameSampleSumSq += frameMs * frameMs;
+            _frameSampleIndex = (_frameSampleIndex + 1) % FrameSampleWindow;
+
+            if (captureFrameTiming)
+            {
+                // Unity's FrameTimingManager is disabled in most release
+                // players, so it usually reports nothing and the runtime
+                // fallback below is the real source. Ask the runtime
+                // whenever Unity failed to supply a value; it throttles
+                // itself to 4 Hz, and previously its first successful
+                // reading froze GFT/CFT forever.
+                bool unitySupplied = CaptureFrameTiming();
+                if (!unitySupplied)
+                {
+                    CaptureRuntimeFrameTiming();
+                }
+            }
+        }
+
+        private bool CaptureFrameTiming()
+        {
+            try
+            {
+                if (!FrameTimingManager.IsFeatureEnabled())
+                {
+                    return false;
+                }
+
+                FrameTimingManager.CaptureFrameTimings();
+                uint count = FrameTimingManager.GetLatestTimings(
+                    (uint)_frameTimings.Length, _frameTimings);
+                if (count == 0)
+                {
+                    return false;
+                }
+
+                FrameTiming timing = _frameTimings[0];
+                bool supplied = false;
+                if (timing.gpuFrameTime > 0.0)
+                {
+                    _gpuFrameTimeMs = (float)timing.gpuFrameTime;
+                    supplied = true;
+                }
+
+                double cpu = timing.cpuFrameTime;
+                if (cpu <= 0.0)
+                {
+                    cpu = timing.cpuMainThreadFrameTime;
+                }
+                if (cpu > 0.0)
+                {
+                    _cpuFrameTimeMs = (float)cpu;
+                    supplied = true;
+                }
+
+                return supplied;
+            }
+            catch
+            {
+                // Frame timing is optional: unsupported platforms leave the
+                // GPU/CPU frame-time metrics greyed out as N/A.
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// FrameTimingManager is disabled in many release players. Ask the
+        /// active VR runtime instead: OVRPlugin on Meta/Link, or the OpenVR
+        /// compositor on SteamVR. Both report real per-frame GPU timings.
+        /// </summary>
+        private void CaptureRuntimeFrameTiming()
+        {
+            float now = Time.unscaledTime;
+            if (now < _nextRuntimeTimingAt)
+            {
+                return;
+            }
+            _nextRuntimeTimingAt = now + 0.25f;
+
+            try
+            {
+                if (OVRManager.isHmdPresent)
+                {
+                    OVRPlugin.AppPerfStats stats = OVRPlugin.GetAppPerfStats();
+                    if (stats.FrameStatsCount > 0 && stats.FrameStats != null && stats.FrameStats.Length > 0)
+                    {
+                        int index = Mathf.Clamp(stats.FrameStatsCount - 1, 0, stats.FrameStats.Length - 1);
+                        OVRPlugin.AppPerfFrameStats frame = stats.FrameStats[index];
+                        float gpu = OvrFrameMs(frame.AppGpuElapsedTime);
+                        if (gpu > 0f)
+                        {
+                            _gpuFrameTimeMs = gpu;
+                        }
+
+                        float cpu = OvrFrameMs(frame.AppCpuElapsedTime);
+                        if (cpu > 0f)
+                        {
+                            _cpuFrameTimeMs = cpu;
+                        }
+
+                        if (_gpuFrameTimeMs > 0f && _cpuFrameTimeMs > 0f)
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Not running on the Meta runtime.
+            }
+
+            try
+            {
+                if (OVRManager.isHmdPresent)
+                {
+                    float gpu;
+                    if (_gpuFrameTimeMs <= 0f && TryOvrPerfMetric(OVRPlugin.PerfMetrics.App_GpuTime_Float, out gpu))
+                    {
+                        _gpuFrameTimeMs = gpu;
+                    }
+
+                    float cpu;
+                    if (_cpuFrameTimeMs <= 0f && TryOvrPerfMetric(OVRPlugin.PerfMetrics.App_CpuTime_Float, out cpu))
+                    {
+                        _cpuFrameTimeMs = cpu;
+                    }
+
+                    if (_gpuFrameTimeMs > 0f && _cpuFrameTimeMs > 0f)
+                    {
+                        return;
+                    }
+                }
+            }
+            catch
+            {
+                // Perf metrics are not exposed by every OVR runtime version.
+            }
+
+            try
+            {
+                CVRCompositor compositor = OpenVR.Compositor;
+                if (compositor == null)
+                {
+                    return;
+                }
+
+                var timing = new Compositor_FrameTiming();
+                timing.m_nSize = (uint)Marshal.SizeOf(typeof(Compositor_FrameTiming));
+                if (!compositor.GetFrameTiming(ref timing, 0))
+                {
+                    return;
+                }
+
+                float gpu = timing.m_flTotalRenderGpuMs;
+                if (gpu > 0f && gpu < 500f)
+                {
+                    _gpuFrameTimeMs = gpu;
+                }
+
+                // The client interval is the app's own frame pacing and is a
+                // useful CPU frame-time fallback when Unity exposes nothing.
+                float cpu = timing.m_flClientFrameIntervalMs;
+                if (cpu > 0f && cpu < 500f && _cpuFrameTimeMs <= 0f)
+                {
+                    _cpuFrameTimeMs = cpu;
+                }
+            }
+            catch
+            {
+                // Not running on SteamVR or the compositor is not ready yet.
+            }
+        }
+
+        private static float OvrFrameMs(float value)
+        {
+            if (value <= 0f || float.IsNaN(value) || float.IsInfinity(value) || value > 500f)
+            {
+                return -1f;
+            }
+
+            // OVRPlugin reports elapsed times in seconds. Some runtimes have
+            // returned milliseconds from the same struct; detect both.
+            return value < 1.0f ? value * 1000f : value;
+        }
+
+        private static bool TryOvrPerfMetric(OVRPlugin.PerfMetrics metric, out float milliseconds)
+        {
+            milliseconds = 0f;
+            try
+            {
+                if (!OVRPlugin.IsPerfMetricsSupported(metric))
+                {
+                    return false;
+                }
+
+                float? value = OVRPlugin.GetPerfMetricsFloat(metric);
+                if (!value.HasValue)
+                {
+                    return false;
+                }
+
+                milliseconds = OvrFrameMs(value.Value);
+                return milliseconds > 0f;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void SampleGc()
+        {
+            try
+            {
+                long allocated = GetAllocatedBytes();
+                if (allocated < 0)
+                {
+                    return;
+                }
+
+                if (_lastGcAllocatedBytes > 0 && allocated >= _lastGcAllocatedBytes)
+                {
+                    float kb = (allocated - _lastGcAllocatedBytes) / 1024f;
+                    _gcKbPerFrame = _gcAllocationValid
+                        ? Mathf.Lerp(_gcKbPerFrame, kb, 0.08f)
+                        : kb;
+                    _gcAllocationValid = true;
+                }
+                _lastGcAllocatedBytes = allocated;
+                _gcCollections = GC.CollectionCount(0);
+            }
+            catch
+            {
+                // GC counters are best-effort across runtimes.
+            }
+        }
+
+        private static long GetAllocatedBytes()
+        {
+            try
+            {
+                return GC.GetAllocatedBytesForCurrentThread();
+            }
+            catch
+            {
+                return -1L;
+            }
         }
 
         public MetricValue Evaluate(MetricId id, bool dynamicColors)
@@ -174,10 +533,23 @@ namespace GVRMetrics
                 case MetricId.Ping: return PingValue(dynamicColors);
                 case MetricId.Loss: return LossValue(dynamicColors);
                 case MetricId.MasterClient: return MasterClientValue(dynamicColors);
+                case MetricId.CurrentMasterClient: return Value(GetCurrentMasterClientName(), dynamicColors ? Palette.Cyan : Palette.Value);
                 case MetricId.Mods: return ModsValue(dynamicColors);
                 case MetricId.Fps: return FpsValue(dynamicColors);
                 case MetricId.Hz: return HzValue(dynamicColors);
                 case MetricId.FrameTime: return FrameTimeValue(dynamicColors);
+                case MetricId.GpuFrameTime: return GpuFrameTimeValue(dynamicColors);
+                case MetricId.CpuFrameTime: return CpuFrameTimeValue(dynamicColors);
+                case MetricId.FrameTimeVariance: return FrameVarianceValue(dynamicColors);
+                case MetricId.DroppedFrames: return DroppedFramesValue(dynamicColors);
+                case MetricId.CpuTemperature: return TemperatureValue(HardwareStats.GetCpuTemperature(), dynamicColors);
+                case MetricId.GpuTemperature: return TemperatureValue(HardwareStats.GetGpuTemperature(), dynamicColors);
+                case MetricId.GcAllocation: return GcAllocationValue(dynamicColors);
+                case MetricId.GcCollections: return GcCollectionsValue(dynamicColors);
+                case MetricId.DrawCalls: return RenderStatValue(_renderStats.DrawCalls, dynamicColors);
+                case MetricId.Batches: return RenderStatValue(_renderStats.Batches, dynamicColors);
+                case MetricId.SetPassCalls: return RenderStatValue(_renderStats.SetPassCalls, dynamicColors);
+                case MetricId.Triangles: return RenderStatValue(_renderStats.Triangles, dynamicColors);
                 case MetricId.Asw: return AswValue(dynamicColors);
                 case MetricId.Battery: return BatteryValue(HardwareInfo.GetHeadsetBattery(), dynamicColors);
                 case MetricId.Resolution: return ResolutionValue(dynamicColors);
@@ -204,6 +576,7 @@ namespace GVRMetrics
                 case MetricId.CosmeticsOwned: return CosmeticsOwnedValue(dynamicColors);
                 case MetricId.CosmeticsEquipped: return CosmeticsEquippedValue(dynamicColors);
                 case MetricId.Rgb: return RgbValue();
+                case MetricId.GameVersion: return Value(GetGameVersion(), dynamicColors ? Palette.Cyan : Palette.Value);
                 default: return NotAvailable;
             }
         }
@@ -373,6 +746,72 @@ namespace GVRMetrics
             return new MetricValue(text, variance <= 5 ? Palette.Green : (variance <= 15 ? Palette.Yellow : Palette.Red));
         }
 
+        // Shared FPS/Hz colour bands: <=59 red, 60-71 amber, >=72 green.
+        private static Color FpsHzColor(int value)
+        {
+            return value <= 59 ? Palette.Red : (value <= 71 ? Palette.Yellow : Palette.Green);
+        }
+
+        private string GetCurrentMasterClientName()
+        {
+            if (!IsInRoom())
+            {
+                return "N/A";
+            }
+
+            try
+            {
+                NetworkSystem ns = NetworkSystem.Instance;
+                if (ns != null && ns.IsMasterClient)
+                {
+                    string local = GetName();
+                    if (local != "N/A")
+                    {
+                        return local;
+                    }
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            try
+            {
+                var master = PhotonNetwork.MasterClient;
+                if (master != null && !string.IsNullOrEmpty(master.NickName))
+                {
+                    return master.NickName.ToUpperInvariant();
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            try
+            {
+                var players = PhotonNetwork.PlayerList;
+                if (players != null)
+                {
+                    for (int i = 0; i < players.Length; i++)
+                    {
+                        var player = players[i];
+                        if (player != null && player.IsMasterClient && !string.IsNullOrEmpty(player.NickName))
+                        {
+                            return player.NickName.ToUpperInvariant();
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return "N/A";
+        }
+
         private MetricValue MasterClientValue(bool dynamic)
         {
             if (!IsInRoom())
@@ -424,7 +863,7 @@ namespace GVRMetrics
             {
                 return new MetricValue(fps.ToString(CultureInfo.InvariantCulture), Palette.Value);
             }
-            return new MetricValue(fps.ToString(CultureInfo.InvariantCulture), fps >= 72 ? Palette.Green : (fps >= 45 ? Palette.Yellow : Palette.Red));
+            return new MetricValue(fps.ToString(CultureInfo.InvariantCulture), FpsHzColor(fps));
         }
 
         private MetricValue HzValue(bool dynamic)
@@ -435,8 +874,9 @@ namespace GVRMetrics
                 return NotAvailable;
             }
 
-            string text = Mathf.RoundToInt(hz).ToString(CultureInfo.InvariantCulture);
-            return new MetricValue(text, dynamic ? Palette.Cyan : Palette.Value);
+            int rounded = Mathf.RoundToInt(hz);
+            string text = rounded.ToString(CultureInfo.InvariantCulture);
+            return new MetricValue(text, dynamic ? FpsHzColor(rounded) : Palette.Value);
         }
 
         private MetricValue FrameTimeValue(bool dynamic)
@@ -447,14 +887,151 @@ namespace GVRMetrics
             }
 
             string text = _frameTimeMs.ToString("0.0", CultureInfo.InvariantCulture);
+            return new MetricValue(text, FrameTimeColor(_frameTimeMs, dynamic));
+        }
+
+        private MetricValue GpuFrameTimeValue(bool dynamic)
+        {
+            if (_gpuFrameTimeMs <= 0f)
+            {
+                return NotAvailable;
+            }
+
+            string text = _gpuFrameTimeMs.ToString("0.0", CultureInfo.InvariantCulture);
+            return new MetricValue(text, FrameTimeColor(_gpuFrameTimeMs, dynamic));
+        }
+
+        private MetricValue CpuFrameTimeValue(bool dynamic)
+        {
+            float ms = _cpuFrameTimeMs > 0f ? _cpuFrameTimeMs : _frameTimeMs;
+            if (ms <= 0f)
+            {
+                return NotAvailable;
+            }
+
+            string text = ms.ToString("0.0", CultureInfo.InvariantCulture);
+            return new MetricValue(text, FrameTimeColor(ms, dynamic));
+        }
+
+        private MetricValue FrameVarianceValue(bool dynamic)
+        {
+            if (_frameSampleCount < 2)
+            {
+                return NotAvailable;
+            }
+
+            double mean = _frameSampleSum / _frameSampleCount;
+            double variance = _frameSampleSumSq / _frameSampleCount - mean * mean;
+            if (variance < 0.0)
+            {
+                variance = 0.0;
+            }
+
+            double deviation = Math.Sqrt(variance);
+            string text = deviation.ToString("0.00", CultureInfo.InvariantCulture);
             if (!dynamic)
             {
                 return new MetricValue(text, Palette.Value);
             }
 
+            Color color = deviation < 2.0 ? Palette.Green : (deviation < 5.0 ? Palette.Yellow : Palette.Red);
+            return new MetricValue(text, color);
+        }
+
+        private MetricValue DroppedFramesValue(bool dynamic)
+        {
+            string text = _droppedFrames.ToString(CultureInfo.InvariantCulture);
+            if (!dynamic)
+            {
+                return new MetricValue(text, Palette.Value);
+            }
+
+            float ratio = _totalFrames > 0 ? _droppedFrames / (float)_totalFrames : 0f;
+            Color color = _droppedFrames == 0 ? Palette.Green : (ratio <= 0.02f ? Palette.Yellow : Palette.Red);
+            return new MetricValue(text, color);
+        }
+
+        private static MetricValue TemperatureValue(float celsius, bool dynamic)
+        {
+            if (celsius <= -1f || celsius >= 150f)
+            {
+                return NotAvailable;
+            }
+
+            int rounded = Mathf.RoundToInt(celsius);
+            string text = rounded.ToString(CultureInfo.InvariantCulture) + "C";
+            if (!dynamic)
+            {
+                return new MetricValue(text, Palette.Value);
+            }
+
+            return new MetricValue(text, rounded < 70 ? Palette.Green : (rounded < 85 ? Palette.Yellow : Palette.Red));
+        }
+
+        private MetricValue GcAllocationValue(bool dynamic)
+        {
+            if (!_gcAllocationValid)
+            {
+                return NotAvailable;
+            }
+
+            string text = _gcKbPerFrame.ToString("0.0", CultureInfo.InvariantCulture) + "KB";
+            if (!dynamic)
+            {
+                return new MetricValue(text, Palette.Value);
+            }
+
+            return new MetricValue(text, _gcKbPerFrame <= 64f ? Palette.Green : (_gcKbPerFrame <= 256f ? Palette.Yellow : Palette.Red));
+        }
+
+        private MetricValue GcCollectionsValue(bool dynamic)
+        {
+            string text = _gcCollections.ToString(CultureInfo.InvariantCulture);
+            return new MetricValue(text, dynamic ? Palette.Cyan : Palette.Value);
+        }
+
+        private MetricValue RenderStatValue(long value, bool dynamic)
+        {
+            if (value < 0)
+            {
+                return NotAvailable;
+            }
+
+            string text = FormatCount(value);
+            return new MetricValue(text, dynamic ? Palette.Cyan : Palette.Value);
+        }
+
+        private static string FormatCount(long value)
+        {
+            if (value >= 10000000L)
+            {
+                return (value / 1000000.0).ToString("0.0", CultureInfo.InvariantCulture) + "M";
+            }
+            if (value >= 1000000L)
+            {
+                return (value / 1000000.0).ToString("0.00", CultureInfo.InvariantCulture) + "M";
+            }
+            if (value >= 10000L)
+            {
+                return (value / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + "K";
+            }
+            return value.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private static Color FrameTimeColor(float ms, bool dynamic)
+        {
+            if (!dynamic)
+            {
+                return Palette.Value;
+            }
+
             float hz = HardwareInfo.GetRefreshRate();
             float target = hz > 0f ? 1000f / hz : 11.11f;
-            return new MetricValue(text, _frameTimeMs <= target * 1.15f ? Palette.Green : (_frameTimeMs <= target * 1.6f ? Palette.Yellow : Palette.Red));
+            return ms <= target * 1.15f ? Palette.Green : (ms <= target * 1.6f ? Palette.Yellow : Palette.Red);
+        }
+
+        public void Dispose()
+        {
         }
 
         private MetricValue AswValue(bool dynamic)
@@ -654,11 +1231,6 @@ namespace GVRMetrics
                     _ownedCosmeticsCount = seen.Count;
                 }
 
-                if (_ownedCosmeticsCount <= 0)
-                {
-                    return NotAvailable;
-                }
-
                 return new MetricValue(_ownedCosmeticsCount.ToString(CultureInfo.InvariantCulture),
                     dynamic ? Palette.Cyan : Palette.Value);
             }
@@ -745,6 +1317,24 @@ namespace GVRMetrics
 
             double mb = bytes / 1048576.0;
             return mb.ToString("0", CultureInfo.InvariantCulture) + "M";
+        }
+
+        private static string GetGameVersion()
+        {
+            try
+            {
+                string version = Application.version;
+                if (!string.IsNullOrEmpty(version))
+                {
+                    return version.Trim().ToUpperInvariant();
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return "N/A";
         }
 
         private static string GetName()

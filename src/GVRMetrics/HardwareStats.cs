@@ -20,6 +20,8 @@ namespace GVRMetrics
         private const uint PdhCstatusNewData = 0x00000001;
         private const uint DxgiAdapterFlagSoftware = 0x00000002;
         private const ulong DedicatedVramThreshold = 1073741824UL;
+        private const int NvmlTemperatureGpu = 0;
+        private const int NvmlClockSm = 0;
 
         private static readonly object Sync = new object();
         private static bool _staticLoaded;
@@ -43,6 +45,7 @@ namespace GVRMetrics
 
         private static bool _gpuClockTried;
         private static bool _gpuClockAvailable;
+        private static bool _gpuClockUseNvml;
         private static IntPtr _gpuClockFreq;
         private static double _gpuClockStamp = -999.0;
         private static double _gpuClockRetryAt = -999.0;
@@ -74,6 +77,26 @@ namespace GVRMetrics
         private static double _vramStamp = -999.0;
         private static ulong _usedVram;
         private static bool _vramUsageValid;
+
+        private static bool _cpuTempPdhTried;
+        private static bool _cpuTempPdhAvailable;
+        private static IntPtr _cpuTempQuery;
+        private static IntPtr _cpuTempCounter;
+        private static bool _cpuTempHighPrecision;
+        private static double _cpuTempStamp = -999.0;
+        private static float _cpuTempC = -1f;
+
+        private static int _gpuTempSource; // 0 = untried, 1 = Level Zero, 2 = NVML, 3 = ADL, 4 = shared die, -1 = unavailable
+        private static IntPtr _gpuTempSensor;
+        private static IntPtr _nvmlDevice;
+        private static bool _nvmlInitialized;
+        private static IntPtr _adlLibrary;
+        private static IntPtr _adlContext;
+        private static AdlOverdrive6TemperatureGet _adlTemperatureGet;
+        private static AdlMallocCallback _adlMalloc;
+        private static double _gpuTempStamp = -999.0;
+        private static double _gpuTempRetryAt = -999.0;
+        private static float _gpuTempC = -1f;
 
         private static double Now
         {
@@ -283,6 +306,492 @@ namespace GVRMetrics
             }
         }
 
+        public static float GetCpuTemperature()
+        {
+            lock (Sync)
+            {
+                double now = Now;
+                if (now - _cpuTempStamp < 2.0)
+                {
+                    return _cpuTempC;
+                }
+                _cpuTempStamp = now;
+
+                if (!_cpuTempPdhTried)
+                {
+                    _cpuTempPdhTried = true;
+                    try
+                    {
+                        _cpuTempPdhAvailable = OpenCpuTempQuery();
+                    }
+                    catch
+                    {
+                        _cpuTempPdhAvailable = false;
+                    }
+                }
+
+                if (!_cpuTempPdhAvailable)
+                {
+                    return _cpuTempC;
+                }
+
+                try
+                {
+                    if (PdhCollectQueryData(_cpuTempQuery) != 0)
+                    {
+                        return _cpuTempC;
+                    }
+
+                    IntPtr buffer;
+                    int count;
+                    if (!ReadCounterArray(_cpuTempCounter, out buffer, out count))
+                    {
+                        return _cpuTempC;
+                    }
+
+                    try
+                    {
+                        double best = -1.0;
+                        for (int i = 0; i < count; i++)
+                        {
+                            string name;
+                            double value;
+                            if (!ReadCounterItem(buffer, i, out name, out value))
+                            {
+                                continue;
+                            }
+
+                            // Windows thermal zones report whole kelvin or
+                            // tenths of kelvin depending on the counter.
+                            double celsius = _cpuTempHighPrecision
+                                ? value / 10.0 - 273.15
+                                : value - 273.15;
+                            if (celsius < -20.0 || celsius > 130.0)
+                            {
+                                continue;
+                            }
+
+                            if (celsius > best)
+                            {
+                                best = celsius;
+                            }
+                        }
+
+                        if (best >= 0.0)
+                        {
+                            _cpuTempC = (float)best;
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(buffer);
+                    }
+                }
+                catch
+                {
+                    // ignored
+                }
+
+                return _cpuTempC;
+            }
+        }
+
+        public static float GetGpuTemperature()
+        {
+            EnsureStatic();
+            lock (Sync)
+            {
+                double now = Now;
+                if (now - _gpuTempStamp < 2.0)
+                {
+                    return _gpuTempC;
+                }
+                _gpuTempStamp = now;
+
+                if (_gpuTempSource == 0 ||
+                    (_gpuTempSource < 0 && now >= _gpuTempRetryAt))
+                {
+                    try
+                    {
+                        _gpuTempSource = InitGpuTemperature();
+                    }
+                    catch
+                    {
+                        _gpuTempSource = -1;
+                    }
+
+                    if (_gpuTempSource < 0)
+                    {
+                        _gpuTempRetryAt = now + 30.0;
+                    }
+                }
+
+                if (_gpuTempSource == 4)
+                {
+                    // Integrated GPUs share the CPU die, so the package thermal
+                    // zone is the only temperature sensor available.
+                    float shared = GetCpuTemperature();
+                    if (shared > -1f)
+                    {
+                        _gpuTempC = shared;
+                        return shared;
+                    }
+                    return _gpuTempC;
+                }
+
+                try
+                {
+                    double celsius = -1.0;
+                    if (_gpuTempSource == 1)
+                    {
+                        if (zesTemperatureGetState(_gpuTempSensor, out celsius) != 0)
+                        {
+                            celsius = -1.0;
+                        }
+                    }
+                    else if (_gpuTempSource == 2)
+                    {
+                        uint value;
+                        if (nvmlDeviceGetTemperature(_nvmlDevice, NvmlTemperatureGpu, out value) == 0)
+                        {
+                            celsius = value;
+                        }
+                    }
+                    else if (_gpuTempSource == 3 && _adlTemperatureGet != null)
+                    {
+                        int millidegrees;
+                        if (_adlTemperatureGet(_adlContext, 0, out millidegrees) == 0 && millidegrees > 0)
+                        {
+                            celsius = millidegrees / 1000.0;
+                        }
+                    }
+
+                    if (celsius > -20.0 && celsius < 150.0)
+                    {
+                        _gpuTempC = (float)celsius;
+                    }
+                }
+                catch
+                {
+                    // ignored
+                }
+
+                return _gpuTempC;
+            }
+        }
+
+        private static bool OpenCpuTempQuery()
+        {
+            try
+            {
+                if (PdhOpenQuery(null, IntPtr.Zero, out _cpuTempQuery) != 0)
+                {
+                    return false;
+                }
+
+                if (TryAddCounter(
+                        _cpuTempQuery,
+                        @"\Thermal Zone Information(*)\High Precision Temperature",
+                        out _cpuTempCounter))
+                {
+                    _cpuTempHighPrecision = true;
+                }
+                else if (TryAddCounter(
+                             _cpuTempQuery,
+                             @"\Thermal Zone Information(*)\Temperature",
+                             out _cpuTempCounter))
+                {
+                    _cpuTempHighPrecision = false;
+                }
+                else
+                {
+                    PdhCloseQuery(_cpuTempQuery);
+                    _cpuTempQuery = IntPtr.Zero;
+                    return false;
+                }
+
+                PdhCollectQueryData(_cpuTempQuery);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static int InitGpuTemperature()
+        {
+            if (TryInitZesTemperature())
+            {
+                return 1;
+            }
+            if (TryInitNvmlTemperature())
+            {
+                return 2;
+            }
+            if (TryInitAdlTemperature())
+            {
+                return 3;
+            }
+            if (_integratedGpu)
+            {
+                return 4;
+            }
+            return -1;
+        }
+
+        private static bool TryInitZesTemperature()
+        {
+            try
+            {
+                if (zesInit(0) != 0)
+                {
+                    return false;
+                }
+
+                uint driverCount = 0;
+                if (zesDriverGet(ref driverCount, IntPtr.Zero) != 0 || driverCount == 0)
+                {
+                    return false;
+                }
+
+                IntPtr driverBuffer = Marshal.AllocHGlobal((int)driverCount * IntPtr.Size);
+                try
+                {
+                    if (zesDriverGet(ref driverCount, driverBuffer) != 0)
+                    {
+                        return false;
+                    }
+
+                    for (uint d = 0; d < driverCount; d++)
+                    {
+                        IntPtr driver = Marshal.ReadIntPtr(driverBuffer, (int)d * IntPtr.Size);
+                        if (driver == IntPtr.Zero)
+                        {
+                            continue;
+                        }
+
+                        uint deviceCount = 0;
+                        if (zesDeviceGet(driver, ref deviceCount, IntPtr.Zero) != 0 || deviceCount == 0)
+                        {
+                            continue;
+                        }
+
+                        IntPtr deviceBuffer = Marshal.AllocHGlobal((int)deviceCount * IntPtr.Size);
+                        try
+                        {
+                            if (zesDeviceGet(driver, ref deviceCount, deviceBuffer) != 0)
+                            {
+                                continue;
+                            }
+
+                            for (uint dev = 0; dev < deviceCount; dev++)
+                            {
+                                IntPtr device = Marshal.ReadIntPtr(deviceBuffer, (int)dev * IntPtr.Size);
+                                if (device == IntPtr.Zero)
+                                {
+                                    continue;
+                                }
+
+                                IntPtr sensor = FindZesTemperatureSensor(device, 1);
+                                if (sensor == IntPtr.Zero)
+                                {
+                                    sensor = FindZesTemperatureSensor(device, 0);
+                                }
+                                if (sensor != IntPtr.Zero)
+                                {
+                                    _gpuTempSensor = sensor;
+                                    return true;
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            Marshal.FreeHGlobal(deviceBuffer);
+                        }
+                    }
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(driverBuffer);
+                }
+            }
+            catch
+            {
+                // Level Zero is optional; unsupported drivers leave GPU
+                // temperature unavailable.
+            }
+
+            return false;
+        }
+
+        private static IntPtr FindZesTemperatureSensor(IntPtr device, int wantedType)
+        {
+            uint sensorCount = 0;
+            if (zesDeviceEnumTemperatureSensors(device, ref sensorCount, IntPtr.Zero) != 0 ||
+                sensorCount == 0)
+            {
+                return IntPtr.Zero;
+            }
+
+            IntPtr sensorBuffer = Marshal.AllocHGlobal((int)sensorCount * IntPtr.Size);
+            try
+            {
+                if (zesDeviceEnumTemperatureSensors(device, ref sensorCount, sensorBuffer) != 0)
+                {
+                    return IntPtr.Zero;
+                }
+
+                for (uint s = 0; s < sensorCount; s++)
+                {
+                    IntPtr sensor = Marshal.ReadIntPtr(sensorBuffer, (int)s * IntPtr.Size);
+                    if (sensor == IntPtr.Zero)
+                    {
+                        continue;
+                    }
+
+                    var props = new ZesTempProps();
+                    props.SType = 0x14; // ZES_STRUCTURE_TYPE_TEMP_PROPERTIES
+                    if (zesTemperatureGetProperties(sensor, ref props) == 0 &&
+                        props.Type == wantedType)
+                    {
+                        return sensor;
+                    }
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(sensorBuffer);
+            }
+
+            return IntPtr.Zero;
+        }
+
+        private static bool EnsureNvmlDevice()
+        {
+            if (_nvmlDevice != IntPtr.Zero)
+            {
+                return true;
+            }
+            return TryInitNvmlTemperature();
+        }
+
+        private static bool TryInitNvmlClock()
+        {
+            try
+            {
+                if (!EnsureNvmlDevice())
+                {
+                    return false;
+                }
+
+                uint mhz;
+                if (nvmlDeviceGetClock(_nvmlDevice, NvmlClockSm, 0, out mhz) != 0 || mhz == 0)
+                {
+                    return false;
+                }
+
+                _gpuClockUseNvml = true;
+                return true;
+            }
+            catch
+            {
+                // NVML is optional; without it GCS stays unavailable.
+                return false;
+            }
+        }
+
+        private static bool TryInitNvmlTemperature()
+        {
+            if (_nvmlInitialized)
+            {
+                return _nvmlDevice != IntPtr.Zero;
+            }
+
+            _nvmlInitialized = true;
+            try
+            {
+                if (nvmlInit_v2() != 0)
+                {
+                    return false;
+                }
+
+                uint count;
+                if (nvmlDeviceGetCount_v2(out count) != 0 || count == 0)
+                {
+                    return false;
+                }
+
+                IntPtr device;
+                if (nvmlDeviceGetHandleByIndex_v2(0, out device) != 0 || device == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                _nvmlDevice = device;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool TryInitAdlTemperature()
+        {
+            if (_adlTemperatureGet != null)
+            {
+                return true;
+            }
+
+            try
+            {
+                IntPtr library = LoadLibrary("atiadlxx.dll");
+                if (library == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                IntPtr createPointer = GetProcAddress(library, "ADL2_Main_Control_Create");
+                IntPtr temperaturePointer = GetProcAddress(library, "ADL2_Overdrive6_Temperature_Get");
+                if (createPointer == IntPtr.Zero || temperaturePointer == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                var create = (AdlMainControlCreate)Marshal.GetDelegateForFunctionPointer(
+                    createPointer, typeof(AdlMainControlCreate));
+                _adlMalloc = AllocateAdlMemory;
+                IntPtr context;
+                if (create(_adlMalloc, 1, out context) != 0 || context == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                _adlTemperatureGet = (AdlOverdrive6TemperatureGet)Marshal.GetDelegateForFunctionPointer(
+                    temperaturePointer, typeof(AdlOverdrive6TemperatureGet));
+                _adlContext = context;
+                _adlLibrary = library;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static IntPtr AllocateAdlMemory(int size)
+        {
+            try
+            {
+                return Marshal.AllocHGlobal(size);
+            }
+            catch
+            {
+                return IntPtr.Zero;
+            }
+        }
+
         public static float GetCpuClockMhz()
         {
             lock (Sync)
@@ -363,7 +872,7 @@ namespace GVRMetrics
                     _gpuClockTried = true;
                     try
                     {
-                        _gpuClockAvailable = TryInitGpuClock();
+                        _gpuClockAvailable = TryInitGpuClock() || TryInitNvmlClock();
                     }
                     catch
                     {
@@ -379,18 +888,29 @@ namespace GVRMetrics
 
                 try
                 {
-                    var state = new ZesFreqState();
-                    state.SType = 0x1b; // ZES_STRUCTURE_TYPE_FREQ_STATE
-                    if (zesFrequencyGetState(_gpuClockFreq, ref state) == 0)
+                    if (_gpuClockUseNvml)
                     {
-                        double mhz = state.Actual;
-                        if (mhz <= 0.0)
+                        uint mhz;
+                        if (nvmlDeviceGetClock(_nvmlDevice, NvmlClockSm, 0, out mhz) == 0 && mhz > 0)
                         {
-                            mhz = state.Request;
+                            _gpuClockMhz = mhz;
                         }
-                        if (mhz > 0.0)
+                    }
+                    else
+                    {
+                        var state = new ZesFreqState();
+                        state.SType = 0x1b; // ZES_STRUCTURE_TYPE_FREQ_STATE
+                        if (zesFrequencyGetState(_gpuClockFreq, ref state) == 0)
                         {
-                            _gpuClockMhz = (float)mhz;
+                            double mhz = state.Actual;
+                            if (mhz <= 0.0)
+                            {
+                                mhz = state.Request;
+                            }
+                            if (mhz > 0.0)
+                            {
+                                _gpuClockMhz = (float)mhz;
+                            }
                         }
                     }
                 }
@@ -1115,6 +1635,20 @@ namespace GVRMetrics
             public uint ThrottleReasons;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ZesTempProps
+        {
+            public int SType;
+            public IntPtr PNext;
+            public int Type;
+            public byte OnSubdevice;
+            public uint SubdeviceId;
+            public double MaxTemperature;
+            public byte IsCriticalTempSupported;
+            public byte IsThreshold1Supported;
+            public byte IsThreshold2Supported;
+        }
+
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct DxgiAdapterDesc1
         {
@@ -1136,6 +1670,16 @@ namespace GVRMetrics
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
         private delegate int GetDesc1Fn(IntPtr self, out DxgiAdapterDesc1 desc);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        private delegate IntPtr AdlMallocCallback(int size);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        private delegate int AdlMainControlCreate(
+            AdlMallocCallback callback, int enumConnectedAdapters, out IntPtr context);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        private delegate int AdlOverdrive6TemperatureGet(IntPtr context, int adapterIndex, out int millidegrees);
 
         [DllImport("kernel32.dll")]
         private static extern bool GetSystemTimes(out FILETIME idleTime, out FILETIME kernelTime, out FILETIME userTime);
@@ -1190,7 +1734,37 @@ namespace GVRMetrics
         [DllImport("ze_loader.dll")]
         private static extern int zesFrequencyGetState(IntPtr frequency, ref ZesFreqState state);
 
+        [DllImport("ze_loader.dll")]
+        private static extern int zesDeviceEnumTemperatureSensors(IntPtr device, ref uint count, IntPtr temperatures);
+
+        [DllImport("ze_loader.dll")]
+        private static extern int zesTemperatureGetProperties(IntPtr temperature, ref ZesTempProps properties);
+
+        [DllImport("ze_loader.dll")]
+        private static extern int zesTemperatureGetState(IntPtr temperature, out double celsius);
+
+        [DllImport("nvml.dll", EntryPoint = "nvmlInit_v2")]
+        private static extern int nvmlInit_v2();
+
+        [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetCount_v2")]
+        private static extern int nvmlDeviceGetCount_v2(out uint count);
+
+        [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetHandleByIndex_v2")]
+        private static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
+
+        [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetTemperature")]
+        private static extern int nvmlDeviceGetTemperature(IntPtr device, int sensorType, out uint celsius);
+
+        [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetClock")]
+        private static extern int nvmlDeviceGetClock(IntPtr device, int clockType, int clockId, out uint clockMHz);
+
         [DllImport("dxgi.dll")]
         private static extern int CreateDXGIFactory1(ref Guid iid, out IntPtr factory);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr LoadLibrary(string fileName);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+        private static extern IntPtr GetProcAddress(IntPtr module, string procName);
     }
 }
