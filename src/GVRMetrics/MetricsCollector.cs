@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using GorillaGameModes;
@@ -49,6 +50,27 @@ namespace GVRMetrics
         private int _ownedCosmeticsCount = -1;
         private float _ownedCosmeticsStamp = -999f;
 
+        private int _lobbyTagsGiven;
+        private int _lobbyTagsReceived;
+        private int _sessionTagsGiven;
+        private int _sessionTagsReceived;
+        private int _sessionJoins;
+        private string _joinRoomName;
+        private float _survivalSeconds;
+        private float _distTotal;
+        private float _distVertical;
+        private float _distHorizontal;
+        private Vector3 _lastPosition;
+        private bool _hasLastPosition;
+        private int _lastTagVictim;
+        private int _lastTagTagger;
+        private float _lastTagTime = -999f;
+        private bool? _prevTaggedSide;
+        private float _lastReceivedEventTime = -999f;
+
+        private static MetricsCollector Active;
+        private static bool _tagPatchesRegistered;
+
         private const int FrameSampleWindow = 120;
 
         private readonly double[] _frameSamples = new double[FrameSampleWindow];
@@ -76,6 +98,242 @@ namespace GVRMetrics
             _sessionStart = Time.realtimeSinceStartup;
             _lastGcAllocatedBytes = GetAllocatedBytes();
             _gcCollections = GC.CollectionCount(0);
+            Active = this;
+            RegisterTagPatches();
+        }
+
+        // Tag counting hooks, following the actual tag flow:
+        // - Given: GorillaTagger calls GameMode.ReportTag(victim) on
+        //   the tagger's client (then RPCs it); guardian instead goes
+        //   through GorillaGuardianManager.LocalTag on the tagger.
+        // - Received: the broadcast arrives via HandleTagBroadcast
+        //   (base for hunt/freeze/guardian, overrides for infection
+        //   family, competitive and super-infection).
+        // - The manager ReportTag overrides only execute on the
+        //   MasterClient (authority applies the tag there), so they
+        //   are patched too for master-client counting.
+        // A short-window dedupe on (victim, tagger) makes overlapping
+        // paths (e.g. competitive ReportTag calling its base, or the
+        // master client seeing both send and broadcast) count once.
+        private static void RegisterTagPatches()
+        {
+            if (_tagPatchesRegistered)
+            {
+                return;
+            }
+            _tagPatchesRegistered = true;
+
+            try
+            {
+                var harmony = new Harmony("com.gorillavr.gvrmetrics.tags");
+                var postfix = new HarmonyMethod(typeof(MetricsCollector).GetMethod(
+                    nameof(OnTagReportedPostfix), BindingFlags.Static | BindingFlags.NonPublic));
+                if (postfix == null)
+                {
+                    return;
+                }
+
+                PatchTagMethod(harmony, typeof(GorillaTagManager), "ReportTag", postfix);
+                PatchTagMethod(harmony, typeof(GorillaFreezeTagManager), "ReportTag", postfix);
+                PatchTagMethod(harmony, typeof(GorillaHuntManager), "ReportTag", postfix);
+                PatchTagMethodByName(harmony, "GorillaTagCompetitiveManager", "ReportTag", postfix);
+                PatchTagMethodByName(harmony, "GorillaGuardianManager", "LocalTag", postfix);
+
+                var sendPostfix = new HarmonyMethod(typeof(MetricsCollector).GetMethod(
+                    nameof(OnTagSentPostfix), BindingFlags.Static | BindingFlags.NonPublic));
+                if (sendPostfix != null)
+                {
+                    PatchTagMethodByName(harmony, "GorillaGameModes.GameMode", "ReportTag", sendPostfix);
+                }
+
+                PatchTagMethod(harmony, typeof(GorillaGameManager), "HandleTagBroadcast", postfix,
+                    typeof(NetPlayer), typeof(NetPlayer));
+                PatchTagMethod(harmony, typeof(GorillaGameManager), "HandleTagBroadcast", postfix,
+                    typeof(NetPlayer), typeof(NetPlayer), typeof(double));
+                PatchTagMethod(harmony, typeof(GorillaTagManager), "HandleTagBroadcast", postfix,
+                    typeof(NetPlayer), typeof(NetPlayer));
+                PatchTagMethodByName(harmony, "GorillaTagCompetitiveManager", "HandleTagBroadcast", postfix,
+                    typeof(NetPlayer), typeof(NetPlayer));
+                PatchTagMethodByName(harmony, "SuperInfectionGame", "HandleTagBroadcast", postfix,
+                    typeof(NetPlayer), typeof(NetPlayer));
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[GVRMetrics] Tag counting patches failed: " + ex.Message);
+            }
+        }
+
+        private static void PatchTagMethod(Harmony harmony, Type type, string methodName, HarmonyMethod postfix,
+            params Type[] parameterTypes)
+        {
+            try
+            {
+                MethodInfo method;
+                if (parameterTypes != null && parameterTypes.Length > 0)
+                {
+                    method = type.GetMethod(methodName,
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                        null, parameterTypes, null);
+                }
+                else
+                {
+                    method = type.GetMethod(methodName,
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                }
+                if (method != null)
+                {
+                    harmony.Patch(method, postfix: postfix);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[GVRMetrics] Tag patch failed for " + type.Name + "." + methodName + ": " + ex.Message);
+            }
+        }
+
+        private static void PatchTagMethodByName(Harmony harmony, string typeName, string methodName, HarmonyMethod postfix,
+            params Type[] parameterTypes)
+        {
+            try
+            {
+                Type[] types;
+                try
+                {
+                    types = typeof(GorillaTagManager).Assembly.GetTypes();
+                }
+                catch (ReflectionTypeLoadException ex)
+                {
+                    types = ex.Types;
+                }
+
+                Type byName = null;
+                for (int i = 0; i < types.Length; i++)
+                {
+                    Type type = types[i];
+                    if (type == null)
+                    {
+                        continue;
+                    }
+                    if (type.FullName == typeName)
+                    {
+                        PatchTagMethod(harmony, type, methodName, postfix, parameterTypes);
+                        return;
+                    }
+                    if (byName == null && type.Name == typeName)
+                    {
+                        byName = type;
+                    }
+                }
+
+                if (byName != null)
+                {
+                    PatchTagMethod(harmony, byName, methodName, postfix, parameterTypes);
+                }
+            }
+            catch
+            {
+                // Optional mode types may not exist in this build.
+            }
+        }
+
+        private static void OnTagReportedPostfix(NetPlayer taggedPlayer, NetPlayer taggingPlayer)
+        {
+            MetricsCollector collector = Active;
+            if (collector != null)
+            {
+                collector.OnTagReported(taggedPlayer, taggingPlayer);
+            }
+        }
+
+        private void OnTagReported(NetPlayer taggedPlayer, NetPlayer taggingPlayer)
+        {
+            if (taggedPlayer == null || taggingPlayer == null)
+            {
+                return;
+            }
+
+            NetPlayer local = GetLocalPlayer();
+            if (local == null)
+            {
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            int victim = taggedPlayer.ActorNumber;
+            int tagger = taggingPlayer.ActorNumber;
+            if (victim == _lastTagVictim && tagger == _lastTagTagger && now - _lastTagTime < 0.25f)
+            {
+                return;
+            }
+            _lastTagVictim = victim;
+            _lastTagTagger = tagger;
+            _lastTagTime = now;
+
+            bool localTagged = IsSamePlayer(taggedPlayer, local);
+            bool localTagging = IsSamePlayer(taggingPlayer, local);
+            if (localTagging && !localTagged)
+            {
+                _lobbyTagsGiven++;
+                _sessionTagsGiven++;
+            }
+            if (localTagged && !localTagging)
+            {
+                _lobbyTagsReceived++;
+                _sessionTagsReceived++;
+                _lastReceivedEventTime = now;
+            }
+        }
+
+        // GameMode.ReportTag(victim) on the tagger's client: the
+        // tagging player is the local sender by definition.
+        private static void OnTagSentPostfix(NetPlayer player)
+        {
+            MetricsCollector collector = Active;
+            if (collector != null)
+            {
+                collector.OnTagSent(player);
+            }
+        }
+
+        private void OnTagSent(NetPlayer victim)
+        {
+            if (victim == null)
+            {
+                return;
+            }
+
+            NetPlayer local = GetLocalPlayer();
+            if (local == null || IsSamePlayer(victim, local))
+            {
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            int victimActor = victim.ActorNumber;
+            int taggerActor = local.ActorNumber;
+            if (victimActor == _lastTagVictim && taggerActor == _lastTagTagger && now - _lastTagTime < 0.25f)
+            {
+                return;
+            }
+            _lastTagVictim = victimActor;
+            _lastTagTagger = taggerActor;
+            _lastTagTime = now;
+
+            _lobbyTagsGiven++;
+            _sessionTagsGiven++;
+        }
+
+        private static bool IsSamePlayer(NetPlayer a, NetPlayer b)
+        {
+            if (a == null || b == null)
+            {
+                return false;
+            }
+            if (object.ReferenceEquals(a, b))
+            {
+                return true;
+            }
+            return a.ActorNumber != 0 && a.ActorNumber == b.ActorNumber;
         }
 
         public float CurrentFps
@@ -136,6 +394,13 @@ namespace GVRMetrics
             _gcKbPerFrame = 0f;
             _gcAllocationValid = false;
             _lastGcAllocatedBytes = GetAllocatedBytes();
+            // Distance counters share the session timer's lifetime so
+            // AVG VEL stays coherent. Session tag counters and joins
+            // deliberately survive: they reset only on game restart.
+            _distTotal = 0f;
+            _distVertical = 0f;
+            _distHorizontal = 0f;
+            _hasLastPosition = false;
         }
 
         public void UpdateFrame(Camera camera)
@@ -205,14 +470,73 @@ namespace GVRMetrics
                     _lastRoom = room;
                     _lobbyStart = Time.realtimeSinceStartup;
                     _maxVelocity = 0f;
+                    _lobbyTagsGiven = 0;
+                    _lobbyTagsReceived = 0;
+                    _survivalSeconds = 0f;
+                    _prevTaggedSide = null;
+                }
+                if (!string.IsNullOrEmpty(room) && !string.Equals(room, _joinRoomName, StringComparison.Ordinal))
+                {
+                    _joinRoomName = room;
+                    _sessionJoins++;
                 }
             }
             else
             {
                 _lastRoom = null;
                 _lobbyStart = 0f;
+                _joinRoomName = null;
+                _lobbyTagsGiven = 0;
+                _lobbyTagsReceived = 0;
+                _survivalSeconds = 0f;
+                _prevTaggedSide = null;
             }
             _lastInRoom = inRoom;
+
+            Vector3? playerPosition = TryGetPlayerPosition();
+            if (playerPosition.HasValue)
+            {
+                if (_hasLastPosition)
+                {
+                    Vector3 delta = playerPosition.Value - _lastPosition;
+                    float magnitude = delta.magnitude;
+                    // Ignore teleports (room/map travel): legit
+                    // per-frame movement is well under this.
+                    if (magnitude > 0f && magnitude <= 5f)
+                    {
+                        _distTotal += magnitude;
+                        _distVertical += Mathf.Abs(delta.y);
+                        _distHorizontal += Mathf.Sqrt(delta.x * delta.x + delta.z * delta.z);
+                    }
+                }
+                _lastPosition = playerPosition.Value;
+                _hasLastPosition = true;
+            }
+
+            if (inRoom)
+            {
+                bool? taggedSide = LocalTaggedSide();
+                if (taggedSide.HasValue)
+                {
+                    // Backstop for received tags in modes whose
+                    // broadcast path does not reach this hook: an
+                    // untagged->tagged transition counts once unless
+                    // an event already counted it moments ago.
+                    if (_prevTaggedSide.HasValue && !_prevTaggedSide.Value && taggedSide.Value &&
+                        Time.unscaledTime - _lastReceivedEventTime > 1f)
+                    {
+                        _lobbyTagsReceived++;
+                        _sessionTagsReceived++;
+                        _lastReceivedEventTime = Time.unscaledTime;
+                    }
+                    _prevTaggedSide = taggedSide;
+
+                    if (!taggedSide.Value)
+                    {
+                        _survivalSeconds += dt;
+                    }
+                }
+            }
         }
 
         private void SampleFrameStats(float dt, bool captureFrameTiming)
@@ -534,6 +858,21 @@ namespace GVRMetrics
                 case MetricId.Loss: return LossValue(dynamicColors);
                 case MetricId.MasterClient: return MasterClientValue(dynamicColors);
                 case MetricId.CurrentMasterClient: return Value(GetCurrentMasterClientName(), dynamicColors ? Palette.Cyan : Palette.Value);
+                case MetricId.TagsGivenLobby: return LobbyCountValue(_lobbyTagsGiven, dynamicColors);
+                case MetricId.TagsReceivedLobby: return LobbyCountValue(_lobbyTagsReceived, dynamicColors);
+                case MetricId.TagsGivenSession: return CountValue(_sessionTagsGiven, dynamicColors);
+                case MetricId.TagsReceivedSession: return CountValue(_sessionTagsReceived, dynamicColors);
+                case MetricId.DistanceTravelled: return Value(FormatDistance(_distTotal), dynamicColors ? Palette.Cyan : Palette.Value);
+                case MetricId.VerticalDistanceTravelled: return Value(FormatDistance(_distVertical), dynamicColors ? Palette.Cyan : Palette.Value);
+                case MetricId.HorizontalDistanceTravelled: return Value(FormatDistance(_distHorizontal), dynamicColors ? Palette.Cyan : Palette.Value);
+                case MetricId.AverageVelocity:
+                {
+                    float elapsed = Time.realtimeSinceStartup - _sessionStart;
+                    float average = elapsed > 0.01f ? _distTotal / elapsed : 0f;
+                    return Value(FormatSpeed(average), dynamicColors ? Palette.Green : Palette.Value);
+                }
+                case MetricId.LobbiesJoined: return CountValue(_sessionJoins, dynamicColors);
+                case MetricId.SurvivalTime: return SurvivalValue(dynamicColors);
                 case MetricId.Mods: return ModsValue(dynamicColors);
                 case MetricId.Fps: return FpsValue(dynamicColors);
                 case MetricId.Hz: return HzValue(dynamicColors);
@@ -579,6 +918,134 @@ namespace GVRMetrics
                 case MetricId.GameVersion: return Value(GetGameVersion(), dynamicColors ? Palette.Cyan : Palette.Value);
                 default: return NotAvailable;
             }
+        }
+
+        private static MetricValue CountValue(int count, bool dynamic)
+        {
+            return new MetricValue(count.ToString(CultureInfo.InvariantCulture),
+                dynamic ? Palette.Cyan : Palette.Value);
+        }
+
+        private MetricValue LobbyCountValue(int count, bool dynamic)
+        {
+            if (!IsInRoom())
+            {
+                return NotAvailable;
+            }
+            return CountValue(count, dynamic);
+        }
+
+        private static string FormatDistance(float meters)
+        {
+            if (meters >= 1000f)
+            {
+                return (meters / 1000f).ToString("0.0", CultureInfo.InvariantCulture) + "KM";
+            }
+            return Mathf.RoundToInt(meters).ToString(CultureInfo.InvariantCulture) + "M";
+        }
+
+        private MetricValue SurvivalValue(bool dynamic)
+        {
+            if (!IsInRoom())
+            {
+                return NotAvailable;
+            }
+
+            bool? taggedSide = LocalTaggedSide();
+            if (!taggedSide.HasValue || taggedSide.Value)
+            {
+                return NotAvailable;
+            }
+
+            return new MetricValue(FormatDuration(_survivalSeconds),
+                dynamic ? Palette.Green : Palette.Value);
+        }
+
+        // Whether the local player is currently on the tagging side
+        // (it/infected/frozen/hunter). Null when not in a tag-based
+        // mode with a determinable state. Survival time accumulates
+        // only while this is false (runner/hunted/safe).
+        private bool? LocalTaggedSide()
+        {
+            try
+            {
+                GorillaGameManager manager = GorillaGameManager.instance;
+                if (manager == null)
+                {
+                    return null;
+                }
+
+                GameModeType type = manager.GameType();
+                if (!IsTagGameMode(type))
+                {
+                    return null;
+                }
+
+                NetPlayer local = GetLocalPlayer();
+                if (local == null)
+                {
+                    return null;
+                }
+
+                VRRig rig = VRRig.LocalRig;
+                if (rig != null && rig.IsFrozen)
+                {
+                    return true;
+                }
+
+                if (type == GameModeType.FreezeTag)
+                {
+                    GorillaFreezeTagManager freeze = manager as GorillaFreezeTagManager;
+                    if (freeze != null)
+                    {
+                        return freeze.IsFrozen(local);
+                    }
+                }
+
+                if (type == GameModeType.Infection || type == GameModeType.InfectionCompetitive ||
+                    type == GameModeType.SuperInfect)
+                {
+                    GorillaTagManager tag = manager as GorillaTagManager;
+                    if (tag != null)
+                    {
+                        return tag.IsInfected(local) ||
+                               (tag.currentIt != null && tag.currentIt.ActorNumber == local.ActorNumber);
+                    }
+                }
+
+                if (type == GameModeType.HuntDown)
+                {
+                    GorillaHuntManager hunt = manager as GorillaHuntManager;
+                    if (hunt != null)
+                    {
+                        return !ContainsPlayer(hunt.currentHunted, local);
+                    }
+                }
+
+                return manager.LocalIsTagged(local);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static Vector3? TryGetPlayerPosition()
+        {
+            try
+            {
+                GTPlayer player = GTPlayer.Instance;
+                if (player != null)
+                {
+                    return player.transform.position;
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return null;
         }
 
         private static MetricValue Value(string text, Color color)
@@ -1032,6 +1499,10 @@ namespace GVRMetrics
 
         public void Dispose()
         {
+            if (Active == this)
+            {
+                Active = null;
+            }
         }
 
         private MetricValue AswValue(bool dynamic)

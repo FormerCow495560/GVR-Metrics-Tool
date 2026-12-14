@@ -12,7 +12,7 @@ namespace GVRMetrics
     {
         public const string PluginGuid = "com.gorillavr.gvrmetrics";
         public const string PluginName = "GVR Metrics Tool";
-        public const string PluginVersion = "1.1";
+        public const string PluginVersion = "1.2";
         private const string EmbeddedBundleResource = "GVRMetrics.gvr_assets";
 
         internal static GVRMetricsPlugin Instance;

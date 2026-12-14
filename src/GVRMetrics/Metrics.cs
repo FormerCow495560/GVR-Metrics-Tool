@@ -74,7 +74,17 @@ namespace GVRMetrics
         SetPassCalls,
         Triangles,
         CurrentMasterClient,
-        GameVersion
+        GameVersion,
+        TagsGivenLobby,
+        TagsReceivedLobby,
+        TagsGivenSession,
+        TagsReceivedSession,
+        DistanceTravelled,
+        VerticalDistanceTravelled,
+        HorizontalDistanceTravelled,
+        AverageVelocity,
+        LobbiesJoined,
+        SurvivalTime
     }
 
     public sealed class MetricDef
@@ -170,7 +180,17 @@ namespace GVRMetrics
             new MetricDef(MetricId.CosmeticsEquipped, "EC", "COSMETICS EQUIPPED", "PLAYER", false, 66),
             new MetricDef(MetricId.Rgb, "RGB", "PLAYER COLOR CODE", "PLAYER", false, 67),
             new MetricDef(MetricId.CurrentMasterClient, "MASTER", "CURRENT MASTER CLIENT", "LOBBY", false, 68),
-            new MetricDef(MetricId.GameVersion, "VER", "GAME VERSION", "DEVELOPER", false, 69)
+            new MetricDef(MetricId.GameVersion, "VER", "GAME VERSION", "DEVELOPER", false, 69),
+            new MetricDef(MetricId.TagsGivenLobby, "TAGS", "TAGS GIVEN IN LOBBY", "LOBBY", false, 70),
+            new MetricDef(MetricId.TagsReceivedLobby, "TAGGED", "TIMES TAGGED IN LOBBY", "LOBBY", false, 71),
+            new MetricDef(MetricId.TagsGivenSession, "S TAGS", "TAGS GIVEN IN SESSION", "LOBBY", false, 72),
+            new MetricDef(MetricId.TagsReceivedSession, "S TGD", "TIMES TAGGED IN SESSION", "LOBBY", false, 73),
+            new MetricDef(MetricId.DistanceTravelled, "DIST", "DISTANCE TRAVELLED", "PLAYER", false, 74),
+            new MetricDef(MetricId.VerticalDistanceTravelled, "V DIST", "VERTICAL DISTANCE TRAVELLED", "PLAYER", false, 75),
+            new MetricDef(MetricId.HorizontalDistanceTravelled, "H DIST", "HORIZONTAL DISTANCE TRAVELLED", "PLAYER", false, 76),
+            new MetricDef(MetricId.AverageVelocity, "AVG VEL", "AVERAGE VELOCITY", "PLAYER", false, 77),
+            new MetricDef(MetricId.LobbiesJoined, "JOINS", "LOBBIES JOINED IN SESSION", "LOBBY", false, 78),
+            new MetricDef(MetricId.SurvivalTime, "SRV T", "SURVIVAL TIME", "LOBBY", false, 79)
         };
 
         private static readonly Dictionary<MetricId, MetricDef> ById = BuildIndex();

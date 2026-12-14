@@ -180,8 +180,8 @@ Graphs: ON
 | `SESS` | Session playtime. |
 | `PID` | Photon actor number, falling back to the PlayFab or Photon user ID. |
 | `PATCHES` | Number of Harmony-patched methods (all loaded mods). |
-| `CCS` | Current CPU clock in GHz. |
-| `GCS` | Current GPU clock in GHz. |
+| `CCS` | Current CPU clock in GHz, from the Windows `Actual Frequency` performance counter with a nominal-clock fallback. |
+| `GCS` | Current GPU clock in GHz, read through Intel Level Zero Sysman when available. |
 | `COS` | Number of cosmetics owned by the local player. |
 | `EC` | Number of cosmetic slots currently equipped. |
 | `RGB` | Local player's color code, where each channel is `0-9` and maps to `0-255`. The value is drawn in the player's color, so `9, 0, 0` is red. |
