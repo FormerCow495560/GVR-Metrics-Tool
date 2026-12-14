@@ -8,7 +8,7 @@ The plugin also includes an in-game settings menu, metric toggles, presets, and 
 
 - Version `v1.2` for Gorilla Tag (Unity `6000.2.9f1`) with BepInEx `5.4.23.5` (Mono, 64-bit).
 - The font and shader bundle is embedded in `GVRMetrics.dll`, so the DLL alone contains the font and shader; the separate `gvr_assets` files are optional fallbacks.
-- `v1.2` adds frame-timing, thermal, GC and render metrics, tag/distance/session metrics, extra graphs, total-overlay `SCALE`, a `FIXED` roll lock, a world-locked `SPACE` bearing that follows your position, and sharp point-sampled text. New installs start with the `MINIMAL` metric set.
+- `v1.2` adds 10 tag, distance, and session based metrics. New installs start with the `MINIMAL` metric set.
 
 ## INSTALL
 
